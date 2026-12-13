@@ -22,10 +22,18 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
 - `src/view/scene.ts` – canvas 2D side view (parallax backdrop, procedurally drawn hero/monsters, floating numbers);
   only reads state + events. `hud.ts` – DOM panel. `src/main.ts` – loop with interpolation, speed 1×/2×/4×, save.
 - Portrait: scene top 50 dvh, panel below. Landscape ≥700 px: panel right.
+- **Style probe** (`probe.html`, `src/probe/`): isometric 3D pixel art with three.js. `pixel.ts` = low-res colour+depth
+  target + normal pass → nearest upscale, depth outlines, normal-crease highlights, exposure/saturation, Bayer dither,
+  quantisation; ortho camera snapped to the texel grid, sub-texel remainder as shader offset (smooth scrolling).
+  `models.ts` box-built hero/rat/bat/skeleton/ghoul + procedural animation, `world.ts` clearing (instanced pines,
+  grass, rocks, merged dead trees, graves, braziers). Objects on layer 1 (fireflies, slash) skip the outline pass.
+  Combat there is a local mock; if approved, the sim becomes 2D (x,z) and the game switches to this renderer.
 
 ## Commands
 - `npm run dev`, `npm test` (Vitest, sim tests incl. balance guards), `npm run typecheck`
 - `npm run build:artifact` → `dist-artifact/gloomvale.html` (one self-contained page)
+- Style probe live: https://claude.ai/artifact/4bFneTkBdxCYu22b9XPRVW (slug 1d13d125-06db-4906-b555-974093c26225,
+  publish `dist-artifact/probe.html` as index.html)
 - Live page (claude.ai artifact): https://claude.ai/artifact/GToUtq5u2dV5aZBXWRHb3H (slug 7d371014-211d-40a9-99f4-df0402457cec) — republish `dist-artifact/gloomvale.html` as index.html with that slug.
 
 ## Workflow
