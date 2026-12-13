@@ -26,7 +26,7 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
 ## Commands
 - `npm run dev`, `npm test` (Vitest, sim tests incl. balance guards), `npm run typecheck`
 - `npm run build:artifact` → `dist-artifact/gloomvale.html` (one self-contained page)
-- Live page (claude.ai artifact): https://claude.ai/artifact/ARTIFACT_URL — republish with that slug.
+- Live page (claude.ai artifact): https://claude.ai/artifact/GToUtq5u2dV5aZBXWRHb3H (slug 7d371014-211d-40a9-99f4-df0402457cec) — republish `dist-artifact/gloomvale.html` as index.html with that slug.
 
 ## Workflow
 - Work on the `claude/...` branch; `main` only after the owner approves. Owner tests on the phone (portrait + touch).
