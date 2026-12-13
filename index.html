@@ -2,16 +2,15 @@
 <html lang="de">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Gloomvale</title>
-    <link rel="stylesheet" href="/src/game/style.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700&family=Cinzel:wght@600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div id="app"></div>
-    <div id="vignette"></div>
-    <header id="hud"><b id="region"></b><span id="seed"></span></header>
-    <a id="lab" href="lab/">Lab</a>
-    <footer id="hint">Tippen oder klicken zum Laufen · halten zum Steuern · zwei Finger / Mausrad zum Zoomen</footer>
-    <script type="module" src="/src/game/main.ts"></script>
+    <canvas id="scene" aria-label="Kampfszene"></canvas>
+    <main id="panel"></main>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
