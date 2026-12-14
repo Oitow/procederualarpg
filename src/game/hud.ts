@@ -4,7 +4,7 @@
 // Equipment changes go through the sim as commands (`actions.command`).
 
 import { BALANCE, SPELLS, type SpellId } from '../sim/data';
-import { BASE_BY_ID, ITEM_SLOT_NAMES, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
+import { BASE_BY_ID, ITEM_SLOT_NAMES, MODS, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
 import { BAG_SIZE, heroStats, upgrade, withItem, type Command, type GameEvent, type GameState, type HeroStats } from '../sim/sim';
 import { AURA_COLORS, RARITY_COLORS } from './gear';
 
@@ -388,6 +388,7 @@ export class Hud {
       <b style="color:${RARITY_COLORS[it.rarity]}">${esc(it.name)}</b>
       <small>${RARITY_NAMES[it.rarity]} · ${esc(b.name)} · ${ITEM_SLOT_NAMES[it.slot]} · Stufe ${it.level}</small>
       <div class="cols"><p>${itemLines(it)}</p>${aff ? `<ul>${aff}</ul>` : ''}</div>
+      ${it.mods?.length ? `<p class="look">Aussehen: ${it.mods.map((m) => `<span title="${esc(MODS[m].label)}">${esc(MODS[m].label.split(' – ')[0])}</span>`).join(', ')}</p>` : ''}
       ${extra}
     </div>`;
   }

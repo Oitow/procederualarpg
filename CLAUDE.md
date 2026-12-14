@@ -12,6 +12,8 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
    salvage into gold + shards; visible on the hero. Spells: meteor, frost nova
 2b. ✅ Equipment – 13 slots (Kopf, Hals, Ohrringe, Ring 1/2, Oberkörper, Umhang, Handschuhe, Hose, Schuhe, Waffe,
    Nebenhand, Aura), MANUAL equipping from a bag (36) via sim commands, equipment menu; hero ~50–60 art px tall
+2c. ✅ Procedural looks – appearance modifiers (Zerlumpt, Löchrig, Geflickt, Rostig, Verbeult, Verkohlt, Vergoldet,
+   Stachelig, Runenbesetzt, Juwelenbesetzt, Knochenbesetzt, Frostig, Flammend) in the name and on the model
 3. World – zones with level, monster pool, boss; push vs. farm
 4. Classes & skills – 3 classes, auto-cast skills, small passive tree
 5. Idle – offline progress (`simulate`), prestige
@@ -25,7 +27,11 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
   `simulate(state, sec)`, `command(state, cmd)` (equip / unequip / salvage / salvageWorse / seen – the menu's only way
   to change gear; deterministic, no rng), `heroStats(level, equipment)`, `power()` + `upgrade()` (score, best slot),
   `withItem()` (two-handed weapon ↔ offhand). Drops go to `state.bag` (36); full bag → the weakest of bag + drop is
-  salvaged. `autoEquip: true` (tests, balance, later offline) equips by power instead. Positions are (x, z); the hero follows the road
+  salvaged. `autoEquip: true` (tests, balance, later offline) equips by power instead.
+  Item looks: `items.ts` `MODS` / `rollMods` (rolled from the item's own `look` seed – never the game rng, so looks
+  can't change balance; tier-0 metal is always rusty, the Fetzenumhang always tattered; uniques have fixed mods),
+  `namedMods` (words in the name), `looks.ts` `appearance(item)` = deterministic plain descriptor (holes in (u, v),
+  tatter depth, dents, rust, char, patches, decoration counts, element) that the renderer turns into geometry. Positions are (x, z); the hero follows the road
   (`world.ts`: `pathZ(x)`, biomes) between fights, packs spawn on a ring around him and surround him (separation).
   State is plain JSON (localStorage `gloomvale-idle.save.v3`, keep compatible or bump `version`).
   `rng.ts` = mulberry32, state in `state.rng` → deterministic. `noise.ts` = hash/value noise (1D + 2D).
@@ -43,7 +49,11 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
   `cloth.ts` subdivided gear surfaces: `lathe` (polygon cross-section × profile, u = 0 front, v = 0 hem/edge, `bend`
   for bent tips) and two-sided `sheet` (cloaks) built from cells → per-cell skip/colour, per-vertex displacement,
   `gear.ts` visible equipment per slot (`dress`, standard look per base type), colours by material tier (+ dye per
-  item seed) + rarity; the aura is a ground ring on `rig.aura` + sparks from `main.ts`,
+  item seed) + rarity; `look()` maps `appearance()` onto a `Surface` (cut cells for holes/tatters with pale frayed
+  rims and a dark lining behind, noise dents, rust/char/patch colours, gold seams) and `decorate()` adds spikes,
+  runes, gems, bones, icicles, embers on the collected surface points (box parts of weapons get stains/bends);
+  skeletons reuse it (rusty, dented gear). The aura is a ground ring on `rig.aura` + sparks from `main.ts`,
+  frost/flame gear sheds particles,
   `fx.ts` particles via 2 instanced meshes, meteor, rings, flash light, swoosh, `hud.ts` DOM HUD + panel + floating
   numbers + equipment menu (tabs Held / Tasche / Werte, sticky item card with comparison, upgrade badge),
   `main.ts` loop (interpolation, speed 1×/2×/4×, events → visuals, camera/zoom input, pooled lights, save,
@@ -78,4 +88,9 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
 - The moon must light from screen-left/front, otherwise the hero is a silhouette.
 - Details must be ≥ 2 art pixels: chain links 0.075 m, earrings/rings as unlit glow boxes; hats shadow the face, so
   keep the face simple (eyes + beard, light skin). Cloth colours vary per item (dyes) or a full set looks monochrome.
+- Holes only read if something contrasting is behind them: shells get a dark reversed lining (`backColor`), the body
+  a dark underlayer, cut edges a pale fray. Ragged hems need `tatterK` per surface (a brim is only ~25 % of the hat
+  profile). Exaggerate: hole radius 0.12–0.2 of the surface height.
+- Keep the lantern light where it is (moving it towards the hero's front blows out the colours); a weak `fill` light
+  from the camera side lights faces.
 - Balance with 13 slots: affix rolls × `AFFIX_K` 0.8, implicits × 0.5, drop chance 0.12 → loot+auto best danger 27–29.

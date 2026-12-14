@@ -122,6 +122,7 @@ select { font: 15px "Pixelify Sans", system-ui, sans-serif; color: var(--ink); b
 .card p { margin: 4px 0 0; color: #d6ceba; font-size: 14px; }
 .card ul { margin: 4px 0 0; padding: 0; list-style: none; color: #8fb0ff; font-size: 14px; }
 .card.r0 ul { color: #d6ceba; }
+.card .look { color: #c8b48a; font-size: 13px; }
 .card .vs { margin: 6px 0 2px; font-size: 13px; color: var(--dim); }
 .card .vs b { display: inline; font-size: 13px; }
 .delta { display: flex; flex-wrap: wrap; gap: 3px 8px; font-size: 13px; }

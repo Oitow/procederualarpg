@@ -2,7 +2,7 @@
 // Local space: Y up, facing +Z, right hand at −X. Pixelation turns the boxes into "sprites".
 
 import * as THREE from 'three';
-import { SLOTS, isTwoHanded, makeItem, type Item, type Slot } from '../sim/items';
+import { SLOTS, isTwoHanded, makeItem, type Item, type ModId, type Slot } from '../sim/items';
 import { SKIN, dress, weaponStyle } from './gear';
 import { Layer, newRig, pivot, type AttackStyle, type Kind, type Rig } from './parts';
 
@@ -144,11 +144,13 @@ function skeleton(champion: boolean, seed: number): Rig {
   // Rusty gear; champions are better armed
   const g = monsterGear;
   g.rng = (seed * 2654435761) | 0;
-  const wpn = makeItem(g, 5, { base: ['sword', 'axe', 'mace'][seed % 3], rarity: champion ? 2 : 0, tier: champion ? 2 : 0 });
+  // Rusty, dented gear from the grave; champions carry spiked, rune-marked steel
+  const mods = (alt: ModId[]): ModId[] => (champion ? ['spiked', 'runes'] : seed % 2 ? ['rust', 'dented'] : alt);
+  const wpn = makeItem(g, 5, { base: ['sword', 'axe', 'mace'][seed % 3], rarity: champion ? 2 : 0, tier: champion ? 2 : 0, mods: mods(['rust']) });
   dress(r, 'weapon', wpn, false);
   r.style = weaponStyle(wpn);
-  if (champion || seed % 4 === 0) dress(r, 'head', makeItem(g, 5, { base: champion ? 'horned' : 'helm', rarity: champion ? 2 : 0, tier: champion ? 3 : 0 }), false);
-  if (champion || seed % 3 === 0) dress(r, 'offhand', makeItem(g, 5, { base: champion ? 'tower' : 'buckler', rarity: champion ? 2 : 0, tier: champion ? 3 : 0 }), false);
+  if (champion || seed % 4 === 0) dress(r, 'head', makeItem(g, 5, { base: champion ? 'horned' : 'helm', rarity: champion ? 2 : 0, tier: champion ? 3 : 0, mods: mods(['dented']) }), false);
+  if (champion || seed % 3 === 0) dress(r, 'offhand', makeItem(g, 5, { base: champion ? 'tower' : 'buckler', rarity: champion ? 2 : 0, tier: champion ? 3 : 0, mods: mods(['rust', 'dented']) }), false);
   return r;
 }
 

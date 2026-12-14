@@ -6,7 +6,8 @@
 
 import * as THREE from 'three';
 import { BASE_BY_ID, type Item, type Slot } from '../sim/items';
-import { lathe, sheet, type Surface, type V3 } from './cloth';
+import { appearance, type Appearance } from '../sim/looks';
+import { lathe, noise3, sheet, type Surface, type SurfacePoint, type V3 } from './cloth';
 import { Layer, clearLayer, type AttackStyle, type Rig } from './parts';
 
 const METAL = ['#7c5236', '#6f757b', '#aeb8bf', '#383a42', '#5d6d92'];
@@ -53,7 +54,13 @@ export interface Look {
   tier: number;
   /** Procedural surface modifiers of this item. */
   sf: Surface;
+  /** The item's procedural appearance (modifiers → holes, tatters, decorations …). */
+  app: Appearance;
 }
+
+const PATCHES = ['#c8a066', '#7a9ac8', '#b8503a', '#8aa860'].map((c) => new THREE.Color(c));
+const FROST_TINT = new THREE.Color('#bfe6ff');
+const FLAME_TINT = new THREE.Color('#5a1a0e');
 
 function look(it: Item): Look {
   const b = BASE_BY_ID[it.base];
@@ -66,16 +73,32 @@ function look(it: Item): Look {
   const hi = new THREE.Color(b.kind === 'metal' ? METAL_HI[t] : main).offsetHSL(0, 0, b.kind === 'metal' ? 0 : 0.07);
   const dark = main.clone().multiplyScalar(0.6);
   const trimHex = TRIM[it.rarity];
+  const app = appearance(it);
+  const sf: Surface = {
+    seed: app.seed,
+    holes: app.holes,
+    tatter: app.tatter,
+    jag: app.jag,
+    dent: app.dent,
+    rust: app.rust,
+    char: app.char,
+    patches: app.patches.map((p) => ({ ...p, color: main.clone().offsetHSL(0.15 + p.dye * 0.2, 0.08, 0.14).lerp(PATCHES[p.dye], 0.35) })),
+    gild: app.gilded,
+    tint: app.element === 'frost' ? FROST_TINT : app.element === 'flame' ? FLAME_TINT : undefined,
+    tintK: app.element === 'frost' ? 0.4 : app.element === 'flame' ? 0.35 : 0,
+    collect: [],
+  };
   return {
     main,
     hi,
     dark,
-    lining: main.clone().multiplyScalar(0.32),
-    trim: trimHex ? new THREE.Color(trimHex) : null,
+    lining: main.clone().multiplyScalar(0.2),
+    trim: app.gilded ? new THREE.Color(GOLD) : trimHex ? new THREE.Color(trimHex) : null,
     glow: GLOW[it.rarity],
     rarity: it.rarity,
     tier: t,
-    sf: { seed: it.look * 7 + 1 },
+    sf,
+    app,
   };
 }
 
@@ -134,19 +157,108 @@ export function dress(r: Rig, slot: Slot, it: Item | undefined, defaults: boolea
       if (it && k) aura(r, L, it, k);
       break;
   }
+  if (it && k && slot !== 'aura') decorate(L, k);
   if (L.parts.length) L.commit();
+}
+
+// ------------------------------------------------------------------ procedural looks
+
+const UP = new THREE.Vector3(0, 1, 0);
+const QQ = new THREE.Quaternion();
+const EE = new THREE.Euler();
+/** Euler angles that turn local +Y onto `n`. */
+function along(n: THREE.Vector3): V3 {
+  EE.setFromQuaternion(QQ.setFromUnitVectors(UP, n.clone().normalize()));
+  return [EE.x, EE.y, EE.z];
+}
+const RUST_C = [new THREE.Color('#8a4220'), new THREE.Color('#6a2e14')];
+const CHAR_C = new THREE.Color('#1a1410');
+const GEMS = ['#ff3a4a', '#4ad8ff', '#5aff7a', '#c05aff', '#ffd23a'];
+const RUNE_C = { none: '#6ae0ff', frost: '#cff4ff', flame: '#ffb040' };
+
+/**
+ * Apply the item's appearance to the freshly built slot: colour noise on plain box parts
+ * (weapons, trims), then decorations on the collected surface points (spikes, runes, gems,
+ * bones, icicles, embers). Deterministic from the item's look seed.
+ */
+function decorate(L: Layer, k: Look): void {
+  const a = k.app;
+  const seed = a.seed;
+  const pts = k.sf.collect ?? [];
+  // Plain box parts (weapons, trims): stains and bends per part
+  const boxes = L.parts.filter((p) => !p.raw && !p.glow);
+  const v = new THREE.Vector3();
+  for (const [i, p] of boxes.entries()) {
+    v.setFromMatrixPosition(p.m);
+    const n = noise3(v.x * 9 + i, v.y * 9, v.z * 9, seed);
+    if (a.rust && n > 1 - a.rust * 0.8) p.color.copy(RUST_C[i % 2]);
+    if (a.char) p.color.lerp(CHAR_C, Math.min(0.85, a.char * (0.4 + n)));
+    if (a.element === 'frost') p.color.lerp(FROST_TINT, 0.35);
+    if (a.element === 'flame') p.color.lerp(FLAME_TINT, 0.3);
+    if (a.dent) {
+      // Bent, crooked pieces
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler((n - 0.5) * 0.25, 0, (noise3(i, 3, 7, seed) - 0.5) * 0.25));
+      const pos = new THREE.Vector3();
+      const rot = new THREE.Quaternion();
+      const sc = new THREE.Vector3();
+      p.m.decompose(pos, rot, sc);
+      p.m.compose(pos, rot.premultiply(q), sc);
+    }
+  }
+  // Decoration anchors: surface points if the item has surfaces, else the box parts
+  const anchors: SurfacePoint[] = pts.length
+    ? pts.filter((p) => p.v > 0.12 && p.v < 0.96)
+    : boxes.map((b, i) => ({ bone: b.bone, p: new THREE.Vector3().setFromMatrixPosition(b.m), n: new THREE.Vector3(i % 2 ? 1 : -1, 0.4, 0).normalize(), u: i / boxes.length, v: 0.5 }));
+  if (!anchors.length) return;
+  let h = seed;
+  const pickPt = (filter?: (p: SurfacePoint) => boolean) => {
+    const list = filter ? anchors.filter(filter) : anchors;
+    h = (Math.imul(h, 1103515245) + 12345) | 0;
+    return list.length ? list[(h >>> 8) % list.length] : undefined;
+  };
+  const at = (p: SurfacePoint, out: number) => p.p.clone().addScaledVector(p.n, out).toArray() as V3;
+  for (let i = 0; i < a.spikes; i++) {
+    const p = pickPt();
+    if (p) L.add(p.bone, 'cone4', [0.05, 0.11, 0.05], at(p, 0.05), i % 2 ? k.hi : '#d8d0bc', along(p.n));
+  }
+  for (let i = 0; i < a.runes; i++) {
+    const p = pickPt();
+    if (p) L.add(p.bone, 'box', [0.06, 0.014, 0.035], at(p, 0.008), RUNE_C[a.element ?? 'none'], along(p.n), true);
+  }
+  for (let i = 0; i < a.gems; i++) {
+    const p = pickPt();
+    if (p) L.add(p.bone, 'ico', [0.055, 0.055, 0.055], at(p, 0.015), GEMS[(seed + i) % GEMS.length], undefined, true);
+  }
+  for (let i = 0; i < a.bones; i++) {
+    const p = pickPt();
+    if (!p) continue;
+    if (i % 2) L.add(p.bone, 'cone4', [0.035, 0.09, 0.035], at(p, 0.035), '#ece4cc', along(p.n));
+    else L.add(p.bone, 'box', [0.03, 0.03, 0.1], at(p, 0.02), '#d9d3bf', along(p.n));
+  }
+  if (a.element === 'frost') {
+    for (let i = 0; i < 5; i++) {
+      const p = pickPt((q) => q.v < 0.35) ?? pickPt();
+      if (p) L.add(p.bone, 'cone4', [0.035, 0.1, 0.035], at(p, 0.01).map((x, j) => (j === 1 ? x - 0.05 : x)) as V3, '#dff6ff', [Math.PI, 0, 0], true);
+    }
+  }
+  const embers = (a.element === 'flame' ? 5 : 0) + (a.char ? 3 : 0);
+  for (let i = 0; i < embers; i++) {
+    const p = pickPt((q) => q.v < 0.5) ?? pickPt();
+    if (p) L.add(p.bone, 'box', [0.03, 0.03, 0.03], at(p, 0.01), i % 2 ? '#ff7a2a' : '#ffcf6a', undefined, true);
+  }
 }
 
 // ------------------------------------------------------------------ helpers
 
 const S2 = Math.SQRT1_2;
 /** Box-like tube (4 corners) of width w and depth d; rings = [scale, y] from the hem up. */
-function boxTube(L: Layer, bone: THREE.Object3D, w: number, d: number, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { sub?: number; vsub?: number; lining?: THREE.Color | null; pos?: V3; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
+function boxTube(L: Layer, bone: THREE.Object3D, w: number, d: number, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { sub?: number; vsub?: number; lining?: THREE.Color | null; pos?: V3; tatterK?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
   return lathe(L, bone, {
+    tatterK: o.tatterK ?? 0.5,
     seg: 4,
     phase: Math.PI / 4,
-    sub: o.sub ?? 3,
-    vsub: o.vsub ?? 1,
+    sub: o.sub ?? 4,
+    vsub: o.vsub ?? 2,
     rings: rings.map(([s, y]) => [s, y]),
     sx: w * S2,
     sz: d * S2,
@@ -159,8 +271,9 @@ function boxTube(L: Layer, bone: THREE.Object3D, w: number, d: number, rings: [n
   });
 }
 /** Round tube (sleeves, trouser legs, boot shafts); rings = [radius, y] from the hem up. */
-function tube(L: Layer, bone: THREE.Object3D, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { seg?: number; sub?: number; vsub?: number; sz?: number; lining?: THREE.Color | null; pos?: V3; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
+function tube(L: Layer, bone: THREE.Object3D, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { seg?: number; sub?: number; vsub?: number; sz?: number; lining?: THREE.Color | null; pos?: V3; tatterK?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
   return lathe(L, bone, {
+    tatterK: o.tatterK ?? 0.6,
     seg: o.seg ?? 6,
     sub: o.sub ?? 1,
     vsub: o.vsub ?? 2,
@@ -186,8 +299,8 @@ function head(r: Rig, L: Layer, it: Item, k: Look): void {
   switch (it.base) {
     case 'hood': {
       lathe(L, h, {
-        seg: 10,
-        vsub: 2,
+        seg: 14,
+        vsub: 3,
         uRange: [0.13, 0.87],
         rings: [[0.25, -0.06], [0.2, 0.08], [0.195, 0.2], [0.175, 0.3], [0.11, 0.38], [0.0, 0.41]],
         bend: (v) => [0, 0, -0.03 - 0.1 * v * v],
@@ -207,8 +320,9 @@ function head(r: Rig, L: Layer, it: Item, k: Look): void {
     case 'wizard': {
       // Pointy wizard hat: wide brim, band, cone with a bent tip
       lathe(L, h, {
-        seg: 12,
-        vsub: 2,
+        seg: 14,
+        vsub: 3,
+        tatterK: 0.45,
         rings: [[0.3, 0.26], [0.25, 0.27], [0.165, 0.28], [0.16, 0.3], [0.13, 0.42], [0.095, 0.54], [0.06, 0.65], [0.03, 0.75], [0.0, 0.82]],
         bend: (v) => {
           const t = Math.max(0, (v - 0.4) / 0.6);
@@ -366,15 +480,15 @@ function chest(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): voi
   };
   switch (it.base) {
     case 'robe': {
-      boxTube(L, sp, 0.44, 0.3, torso, m, k.sf, { vsub: 2, lining: k.lining, paint: (u, v) => (Math.abs(u - Math.round(u)) < 0.04 && v > 0.1 ? (trim ?? k.hi) : null) });
+      boxTube(L, sp, 0.44, 0.3, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: (u, v) => (Math.abs(u - Math.round(u)) < 0.04 && v > 0.1 ? (trim ?? k.hi) : null) });
       // Long skirt over the legs, wide sleeves
-      lathe(L, r.hips, { seg: 10, vsub: 3, rings: [[0.3, -0.62], [0.26, -0.3], [0.23, 0.04]], sz: 0.8, color: m, backColor: k.lining, surface: k.sf, paint: (_u, v) => (v < 0.08 ? (trim ?? k.dark) : null) });
+      lathe(L, r.hips, { seg: 14, vsub: 5, rings: [[0.3, -0.62], [0.26, -0.3], [0.23, 0.04]], sz: 0.8, color: m, backColor: k.lining, surface: k.sf, paint: (_u, v) => (v < 0.08 ? (trim ?? k.dark) : null) });
       L.box(r.hips, [0.47, 0.07, 0.32], [0, 0.04, 0], trim ?? k.dark);
       sleeve([[0.13, -0.3], [0.1, -0.1], [0.085, 0.05]], m, (_u, v) => (v < 0.15 ? (trim ?? k.dark) : null));
       break;
     }
     case 'leather': {
-      boxTube(L, sp, 0.45, 0.31, torso, m, k.sf, { vsub: 2, lining: k.lining, paint: (u, v) => (Math.abs(u - 0.05) < 0.025 && v > 0.15 && v < 0.85 ? k.dark : null) });
+      boxTube(L, sp, 0.45, 0.31, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: (u, v) => (Math.abs(u - 0.05) < 0.025 && v > 0.15 && v < 0.85 ? k.dark : null) });
       L.box(r.hips, [0.46, 0.09, 0.31], [0, 0.04, 0], k.dark);
       L.box(r.hips, [0.08, 0.07, 0.02], [0, 0.04, 0.165], trim ?? '#b89a5a');
       sleeve([[0.085, -0.17], [0.09, 0.04]], new THREE.Color(LINEN));
@@ -384,7 +498,7 @@ function chest(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): voi
     }
     case 'chain': {
       const ring = rows(m, k.dark, 14);
-      boxTube(L, sp, 0.46, 0.32, torso, m, k.sf, { vsub: 2, lining: k.lining, paint: ring });
+      boxTube(L, sp, 0.46, 0.32, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: ring });
       lathe(L, r.hips, { seg: 8, vsub: 2, rings: [[0.27, -0.26], [0.24, 0.02]], sz: 0.75, color: m, surface: k.sf, backColor: k.lining, paint: ring });
       // Tabard in the cloth colour of the tier
       const tab = trim ?? new THREE.Color(CLOTH[Math.min(4, k.tier)]);
@@ -395,7 +509,7 @@ function chest(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): voi
       break;
     }
     case 'plate': {
-      boxTube(L, sp, 0.48, 0.34, torso, k.hi, k.sf, { vsub: 2, lining: k.lining, paint: (_u, v) => (v < 0.12 ? m : v > 0.3 && v < 0.36 ? (trim ?? m) : null) });
+      boxTube(L, sp, 0.48, 0.34, torso, k.hi, k.sf, { vsub: 4, lining: k.lining, paint: (_u, v) => (v < 0.12 ? m : v > 0.3 && v < 0.36 ? (trim ?? m) : null) });
       L.box(sp, [0.3, 0.2, 0.02], [0, 0.4, 0.19], m);
       L.box(r.hips, [0.47, 0.1, 0.32], [0, 0.04, 0], k.dark);
       for (const t of r.thighs) L.box(t, [0.21, 0.18, 0.23], [0, -0.08, 0.01], m);
@@ -416,7 +530,7 @@ function cloak(r: Rig, L: Layer, it: Item, k: Look): void {
   if (!c) return;
   const m = k.main;
   const sf = it.base === 'rag' ? { ...k.sf, tatter: Math.max(k.sf.tatter ?? 0, 0.32), jag: 0.8 } : k.sf;
-  const base = { nu: 9, nv: 14, wTop: 0.44, wBottom: 0.6, length: 0.95, curve: 0.07, flare: -0.07, color: m, backColor: k.lining, surface: sf, backOffset: 0.025 };
+  const base = { nu: 12, nv: 18, wTop: 0.44, wBottom: 0.6, length: 0.95, curve: 0.07, flare: -0.07, color: m, backColor: k.lining, surface: sf, backOffset: 0.025 };
   switch (it.base) {
     case 'travel':
       sheet(L, c, { ...base, paint: (_u, v) => (v < 0.06 && k.trim ? k.trim : null) });

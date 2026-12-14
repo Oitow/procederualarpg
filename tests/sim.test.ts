@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { BAG_SIZE, command, createGame, heroStats, mitigate, simulate, step, type GameEvent } from '../src/sim/sim';
 import { BALANCE } from '../src/sim/data';
-import { BASES, SLOTS, SLOT_NAMES, gearStats, makeItem, slotsFor } from '../src/sim/items';
+import { BASES, MODS, SLOTS, SLOT_NAMES, gearStats, makeItem, namedMods, slotsFor } from '../src/sim/items';
+import { appearance } from '../src/sim/looks';
 
 describe('simulation', () => {
   test('is deterministic for a seed', () => {
@@ -239,5 +240,66 @@ describe('manual equipment', () => {
       return JSON.stringify(s);
     };
     expect(run()).toBe(run());
+  });
+});
+
+describe('procedural looks', () => {
+  test('same item seed → same modifiers and appearance', () => {
+    const roll = () => {
+      const s = { rng: 1234, nextId: 1 };
+      return Array.from({ length: 60 }, (_, i) => makeItem(s, 5 + (i % 25), { rarity: (i % 3) as 0 | 1 | 2 }));
+    };
+    const a = roll();
+    const b = roll();
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    expect(JSON.stringify(a.map(appearance))).toBe(JSON.stringify(b.map(appearance)));
+    expect(a.some((it) => it.mods?.length)).toBe(true);
+  });
+
+  test('looks never touch the game rng (balance unchanged)', () => {
+    const a = { rng: 99, nextId: 1 };
+    const b = { rng: 99, nextId: 1 };
+    makeItem(a, 12, { base: 'robe', rarity: 1 });
+    makeItem(b, 12, { base: 'robe', rarity: 1, mods: ['holes', 'tattered'] });
+    expect(a.rng).toBe(b.rng);
+  });
+
+  test('names carry the modifier words; modifiers fit the material', () => {
+    const s = { rng: 4321, nextId: 1 };
+    let named = 0;
+    for (let i = 0; i < 800; i++) {
+      const it = makeItem(s, 1 + (i % 40), { rarity: (i % 3) as 0 | 1 | 2 });
+      const b = BASES.find((x) => x.id === it.base)!;
+      for (const m of it.mods ?? []) expect(MODS[m].kinds).toContain(b.kind);
+      const words = namedMods(it).map((m) => MODS[m].word.toLowerCase());
+      if (!words.length) continue;
+      named++;
+      const lower = it.name.toLowerCase();
+      expect(lower).toContain(words[0]);
+      if (it.rarity === 0) for (const w of words.slice(0, 2)) expect(lower).toContain(w);
+      expect(it.name).toMatch(/^[A-ZÄÖÜ][\wäöüßÄÖÜ -]+$/);
+    }
+    expect(named).toBeGreaterThan(100);
+    const g = { rng: 1, nextId: 1 };
+    expect(makeItem(g, 10, { base: 'wizard', mods: ['holes'] }).name).toBe('Löchriger Spitzer Zauberhut');
+    expect(makeItem(g, 10, { base: 'rag', mods: ['tattered', 'holes'] }).name).toBe('Löchriger Fetzenumhang');
+    expect(makeItem(g, 10, { base: 'helm', tier: 0 }).mods).toContain('rust');
+  });
+
+  test('appearance follows the modifiers; uniques have signature looks', () => {
+    const g = { rng: 2, nextId: 1 };
+    const holey = appearance(makeItem(g, 10, { base: 'travel', mods: ['holes', 'tattered'] }));
+    expect(holey.holes.length).toBeGreaterThanOrEqual(3);
+    expect(holey.tatter).toBeGreaterThan(0.2);
+    const dented = appearance(makeItem(g, 10, { base: 'helm', mods: ['rust', 'dented'] }));
+    expect(dented.rust).toBeGreaterThan(0.4);
+    expect(dented.dent).toBeGreaterThan(0.02);
+    expect(dented.holes.length).toBe(0);
+    const plain = appearance(makeItem(g, 10, { base: 'robe', mods: [] }));
+    expect(plain.holes.length + plain.tatter + plain.rust + plain.spikes).toBe(0);
+    for (let i = 0; i < 30; i++) {
+      const u = makeItem(g, 30, { rarity: 3 });
+      expect(u.mods?.length).toBeGreaterThan(0);
+    }
   });
 });

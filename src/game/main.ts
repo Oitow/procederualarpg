@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { BALANCE, MONSTER_BY_ID, SPELLS } from '../sim/data';
 import { BAG_SIZE, command, createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
-import { SLOTS, isTwoHanded, makeItem, type Slot } from '../sim/items';
+import { SLOTS, isTwoHanded, makeItem, type ModId, type Slot } from '../sim/items';
 import { BIOME_NAMES, biomeAt } from '../sim/world';
 import { Fx } from './fx';
 import { AURA_COLORS, RARITY_COLORS } from './gear';
@@ -67,6 +67,8 @@ scene.add(moon, moon.target);
 
 const lantern = new THREE.PointLight('#ffa255', 7, 8, 1.4);
 scene.add(lantern);
+const fill = new THREE.PointLight('#ffd8b0', 2.2, 5, 1.2);
+scene.add(fill);
 // A few pooled lights for braziers/lanterns near the hero (fixed count: no shader recompiles)
 const worldLights = [0, 1, 2].map(() => {
   const l = new THREE.PointLight('#ff8a3a', 0, 10, 1.6);
@@ -382,10 +384,26 @@ function updateLights(t: number): void {
   fp.needsUpdate = true;
 }
 
-/** Aura: rotating ground ring + rising sparks in the aura colour. */
+/** Aura: rotating ground ring + rising sparks in the aura colour; frost / flame gear sheds particles. */
 let auraAcc = 0;
+let elemAcc = 0;
 function updateAura(dt: number, t: number, hy: number): void {
-  const a = state.hero.equipment.aura;
+  const eq = state.hero.equipment;
+  let frost = 0;
+  let flame = 0;
+  for (const it of Object.values(eq)) {
+    if (it?.mods?.includes('frost')) frost++;
+    if (it?.mods?.includes('flame')) flame++;
+  }
+  elemAcc += dt * (frost + flame) * 5;
+  while (elemAcc >= 1) {
+    elemAcc--;
+    const isFrost = Math.random() * (frost + flame) < frost;
+    const ang = Math.random() * Math.PI * 2;
+    const y = hy + 0.3 + Math.random() * 1.6;
+    fx.glow.add({ x: view.x + Math.sin(ang) * 0.3, y, z: view.z + Math.cos(ang) * 0.3, vx: Math.sin(ang) * 0.2, vy: isFrost ? -0.35 : 0.8, vz: Math.cos(ang) * 0.2, sx: 0.04, sy: 0.04, sz: 0.04, mode: 2, life: 0.7 + Math.random() * 0.5, color: isFrost ? '#dff6ff' : Math.random() < 0.5 ? '#ff7a2a' : '#ffcf6a' });
+  }
+  const a = eq.aura;
   if (!hero.aura || !a) return;
   hero.aura.rotation.y = t * 0.7 - hero.root.rotation.y;
   hero.aura.position.y = 0.02 + Math.sin(t * 2) * 0.01;
@@ -468,6 +486,8 @@ function render(dt: number, alpha: number, t: number): void {
   updateAura(dt, t, hy);
   flash(hero, h.hurt < 0.1 ? 0.5 : 0);
   lantern.position.set(view.x, hy + 1.2, view.z);
+  // Weak fill from the camera side so faces and chest gear read
+  fill.position.set(view.x + 1.6, hy + 2.2, view.z + 1.6);
   lantern.intensity = 7 * (0.9 + 0.1 * Math.sin(t * 11) * Math.sin(t * 4.3));
   CUTOUT.uHero.value.set(view.x, hy + 0.9, view.z);
 
@@ -629,11 +649,13 @@ document.addEventListener('visibilitychange', () => {
     const y = groundHeight(view.x, view.z);
     return { feet: pipe.project(view.x, y, view.z), head: pipe.project(view.x, y + hero.height, view.z), px: pipe.pixelSize, view: zoomNow };
   },
-  /** Visual checks: put the given base types on the hero (rarity / tier optional). */
+  /** Visual checks: put the given base types on the hero (rarity / tier optional, "base:mod+mod" for looks). */
   kit: (bases: string[], rarity = 0, tier = 1, seed = 1) => {
     const g = { rng: seed, nextId: 900000 };
-    for (const b of bases) {
-      const it = makeItem(g, 20, { base: b, rarity: rarity as 0, tier });
+    for (const spec of bases) {
+      // "base" or "base:mod+mod" (e.g. "wizard:holes+tattered")
+      const [b, m] = spec.split(':');
+      const it = makeItem(g, 20, { base: b, rarity: rarity as 0, tier, mods: m ? (m.split('+') as ModId[]) : undefined });
       const slot = it.slot === 'ring' ? (state.hero.equipment.ring1?.id! >= 900000 ? 'ring2' : 'ring1') : it.slot;
       state.hero.equipment[slot] = it;
     }

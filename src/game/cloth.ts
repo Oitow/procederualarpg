@@ -30,6 +30,18 @@ export interface Surface {
   /** Element tint: colour + strength. */
   tint?: THREE.Color;
   tintK?: number;
+  /** Gold seams along the edges. */
+  gild?: boolean;
+  /** Collects the kept cells of every surface built with this Surface (for decorations). */
+  collect?: SurfacePoint[];
+}
+
+export interface SurfacePoint {
+  bone: THREE.Object3D;
+  p: THREE.Vector3;
+  n: THREE.Vector3;
+  u: number;
+  v: number;
 }
 
 export interface GridOut {
@@ -60,6 +72,8 @@ export function noise3(x: number, y: number, z: number, seed: number): number {
   );
 }
 
+const GILD = new THREE.Color('#e8b84a');
+const FRAY = new THREE.Color('#d8c8a0');
 const RUST = [new THREE.Color('#8a4220'), new THREE.Color('#6a2e14'), new THREE.Color('#a8622a')];
 const CHAR = new THREE.Color('#16110d');
 const tmp = new THREE.Color();
@@ -96,6 +110,7 @@ function shade(base: THREE.Color, sf: Surface | undefined, u: number, v: number,
     const k = Math.min(1, Math.max(0, sf.char * (1.25 - v * 1.1) + (n - 0.5) * 0.7));
     out.lerp(CHAR, k * 0.92);
   }
+  if (sf.gild && (v < 0.09 || v > 0.94)) out.copy(GILD).offsetHSL(0, 0, (n0 - 0.5) * 0.12);
   return out;
 }
 
@@ -123,6 +138,8 @@ export interface GridOpts {
   glow?: boolean;
   /** Reverse the winding (the surface faces the other way). */
   flip?: boolean;
+  /** How much of the ragged hem this surface takes (short profiles / brims < 1). */
+  tatterK?: number;
 }
 
 const M = new THREE.Matrix4();
@@ -185,7 +202,7 @@ export function grid(L: Layer, bone: THREE.Object3D, o: GridOpts, point: (u: num
       // Ragged hem: cells near v = 0 vanish with a per-column random depth
       if (o.surface?.tatter) {
         const col_ = hash(i * 13 + 7, seed + 53);
-        const reach = o.surface.tatter * (0.25 + 0.75 * col_ * col_);
+        const reach = o.surface.tatter * (o.tatterK ?? 1) * (0.25 + 0.75 * col_ * col_);
         if (vc < reach) continue;
       }
       let hole = false;
@@ -204,7 +221,8 @@ export function grid(L: Layer, bone: THREE.Object3D, o: GridOpts, point: (u: num
       center.copy(a).add(b).add(cc).add(d).multiplyScalar(0.25);
       const painted = o.paint?.(uc, vc, center);
       shade(painted ?? o.color, sf, uc, vc, center, c);
-      if (fray) c.multiplyScalar(0.62);
+      // Frayed rim: pale threads around holes so the hole outline reads at pixel scale
+      if (fray) c.lerp(FRAY, 0.45);
       for (const v of o.flip ? [a, cc, b, a, d, cc] : [a, b, cc, a, cc, d]) push(pos, v, null, 0);
       for (let k = 0; k < 6; k++) col.push(c.r, c.g, c.b);
       if (o.backColor) {
@@ -217,6 +235,7 @@ export function grid(L: Layer, bone: THREE.Object3D, o: GridOpts, point: (u: num
       }
       const n = N[i][j].clone().add(N[i + 1][j + 1]).normalize().applyMatrix3(nm).normalize();
       out.points.push({ p: center.clone().applyMatrix4(M), n, u: uc, v: vc });
+      if (o.surface?.collect && !o.noDamage) o.surface.collect.push({ bone, p: center.clone().applyMatrix4(M), n, u: uc, v: vc });
     }
   }
   L.raw(bone, pos, col, o.glow ?? false);

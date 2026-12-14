@@ -180,17 +180,19 @@ interface UniqueDef {
   name: string;
   base: string;
   affixes: [StatKey, number][]; // multipliers on the normal affix roll
+  /** Fixed signature look. */
+  mods: ModId[];
 }
 export const UNIQUES: readonly UniqueDef[] = [
-  { name: 'Grabesruh', base: 'sword', affixes: [['dmgPct', 2.2], ['life', 1.2], ['crit', 1.5]] },
-  { name: 'Wächterhammer', base: 'mace', affixes: [['dmg', 1.8], ['armour', 2], ['regen', 1.6]] },
-  { name: 'Mondsichel', base: 'staff', affixes: [['spell', 2.4], ['aspd', 1.5], ['life', 1]] },
-  { name: 'Krone der Asche', base: 'horned', affixes: [['spell', 1.5], ['life', 1.6], ['critDmg', 1.6]] },
-  { name: 'Hautwandler', base: 'leather', affixes: [['life', 2.5], ['regen', 2], ['aspd', 1.2]] },
-  { name: 'Blutschwur', base: 'ring', affixes: [['dmg', 1.6], ['critDmg', 2], ['life', 1]] },
-  { name: 'Sternenhut', base: 'wizard', affixes: [['spell', 2.2], ['crit', 1.4], ['life', 1]] },
-  { name: 'Mantel der Gehenkten', base: 'rag', affixes: [['life', 1.8], ['move', 2], ['regen', 1.5]] },
-  { name: 'Herz der Glut', base: 'ember', affixes: [['dmgPct', 1.6], ['spell', 1.6], ['life', 1]] },
+  { name: 'Grabesruh', base: 'sword', affixes: [['dmgPct', 2.2], ['life', 1.2], ['crit', 1.5]], mods: ['runes', 'frost'] },
+  { name: 'Wächterhammer', base: 'mace', affixes: [['dmg', 1.8], ['armour', 2], ['regen', 1.6]], mods: ['gilded', 'spiked'] },
+  { name: 'Mondsichel', base: 'staff', affixes: [['spell', 2.4], ['aspd', 1.5], ['life', 1]], mods: ['runes', 'gems'] },
+  { name: 'Krone der Asche', base: 'horned', affixes: [['spell', 1.5], ['life', 1.6], ['critDmg', 1.6]], mods: ['charred', 'flame'] },
+  { name: 'Hautwandler', base: 'leather', affixes: [['life', 2.5], ['regen', 2], ['aspd', 1.2]], mods: ['patched', 'bone'] },
+  { name: 'Blutschwur', base: 'ring', affixes: [['dmg', 1.6], ['critDmg', 2], ['life', 1]], mods: ['gems'] },
+  { name: 'Sternenhut', base: 'wizard', affixes: [['spell', 2.2], ['crit', 1.4], ['life', 1]], mods: ['runes', 'gems', 'holes'] },
+  { name: 'Mantel der Gehenkten', base: 'rag', affixes: [['life', 1.8], ['move', 2], ['regen', 1.5]], mods: ['tattered', 'holes', 'charred'] },
+  { name: 'Herz der Glut', base: 'ember', affixes: [['dmgPct', 1.6], ['spell', 1.6], ['life', 1]], mods: ['flame'] },
 ];
 
 const RARE_WORDS = ['Wolfszahn', 'Grabesruf', 'Blutmond', 'Aschenwind', 'Knochenbrecher', 'Sturmkrähe', 'Nachtschatten', 'Totenglocke', 'Eisenwurz', 'Rabenschrei', 'Moorlicht', 'Dornenherz', 'Schädelsang', 'Frostbiss'];
@@ -212,6 +214,86 @@ export interface Item {
   affixes: [StatKey, number][];
   /** Seed for visual variations (colours, gem placement, procedural looks). */
   look: number;
+  /** Appearance modifiers (procedural look, named in the item name). */
+  mods?: ModId[];
+}
+
+// ------------------------------------------------------------------ appearance modifiers
+
+export type ModId = 'tattered' | 'holes' | 'rust' | 'dented' | 'patched' | 'charred' | 'gilded' | 'spiked' | 'runes' | 'gems' | 'bone' | 'frost' | 'flame';
+
+interface ModDef {
+  /** Adjective stem for the name. */
+  word: string;
+  /** German label for the item card. */
+  label: string;
+  kinds: readonly Kind[];
+  /** Wear and tear (common on plain drops) vs. ornament (common on magic and better). */
+  worn: boolean;
+}
+
+const SOFT: Kind[] = ['cloth', 'leather'];
+export const MODS: Record<ModId, ModDef> = {
+  tattered: { word: 'Zerlumpt', label: 'Zerlumpt – ausgefranste Ränder', kinds: SOFT, worn: true },
+  holes: { word: 'Löchrig', label: 'Löchrig – Löcher im Stoff', kinds: SOFT, worn: true },
+  patched: { word: 'Geflickt', label: 'Geflickt – Flicken in anderer Farbe', kinds: SOFT, worn: true },
+  rust: { word: 'Rostig', label: 'Rostig – Rostflecken', kinds: ['metal'], worn: true },
+  dented: { word: 'Verbeult', label: 'Verbeult – Dellen und Scharten', kinds: ['metal'], worn: true },
+  charred: { word: 'Verkohlt', label: 'Verkohlt – angesengt, glimmend', kinds: ['cloth', 'leather', 'metal'], worn: true },
+  gilded: { word: 'Vergoldet', label: 'Vergoldet – goldene Säume', kinds: ['cloth', 'leather', 'metal'], worn: false },
+  spiked: { word: 'Stachelig', label: 'Stachelig – Dornen', kinds: ['leather', 'metal'], worn: false },
+  runes: { word: 'Runenbesetzt', label: 'Runenbesetzt – leuchtende Runen', kinds: ['cloth', 'leather', 'metal'], worn: false },
+  gems: { word: 'Juwelenbesetzt', label: 'Juwelenbesetzt – Edelsteine', kinds: ['cloth', 'leather', 'metal', 'jewel'], worn: false },
+  bone: { word: 'Knochenbesetzt', label: 'Knochenbesetzt – Knochen und Zähne', kinds: ['cloth', 'leather', 'metal'], worn: false },
+  frost: { word: 'Frostig', label: 'Frostig – Reif und Eiszapfen', kinds: ['cloth', 'leather', 'metal'], worn: false },
+  flame: { word: 'Flammend', label: 'Flammend – Glut und Funken', kinds: ['cloth', 'leather', 'metal'], worn: false },
+};
+const MOD_IDS = Object.keys(MODS) as ModId[];
+/** Slots whose look follows the modifiers (jewellery and auras keep their standard look). */
+const MOD_SLOTS: ItemSlot[] = ['head', 'chest', 'cloak', 'gloves', 'legs', 'feet', 'weapon', 'offhand'];
+const EXCLUSIVE: [ModId, ModId][] = [['frost', 'flame'], ['frost', 'charred'], ['rust', 'gilded'], ['tattered', 'gilded']];
+
+/** Modifiers forced by the base or material (not repeated in the name). */
+function forcedMods(b: BaseType, tier: number): ModId[] {
+  if (b.id === 'rag') return ['tattered'];
+  if (b.kind === 'metal' && tier === 0) return ['rust']; // "Rostig" is already the material word
+  return [];
+}
+
+/**
+ * Roll the appearance modifiers of an item from its own look seed (the game rng is not touched,
+ * so looks never change the balance). Rarity adds more and nicer ones.
+ */
+export function rollMods(b: BaseType, rarity: Rarity, tier: number, look: number): ModId[] {
+  const forced = forcedMods(b, tier);
+  if (!MOD_SLOTS.includes(b.slot)) return [];
+  const r = { rng: (look * 7919 + 13) | 0 };
+  const [p1, p2] = [[0.42, 0.12], [0.55, 0.2], [0.75, 0.4], [0, 0]][rarity];
+  const n = (chance(r, p1) ? 1 : 0) + (chance(r, p2) ? 1 : 0);
+  const out = [...forced];
+  for (let i = 0; i < n; i++) {
+    const options = MOD_IDS.filter((m) => MODS[m].kinds.includes(b.kind) && !out.includes(m) && !EXCLUSIVE.some(([a, c]) => (a === m && out.includes(c)) || (c === m && out.includes(a))));
+    if (!options.length) break;
+    const w = (m: ModId) => (MODS[m].worn ? [3, 1.3, 0.6][rarity] * (tier <= 1 ? 1.4 : 0.8) : [0.35, 1, 1.6][rarity]);
+    let q = rand(r) * options.reduce((a, m) => a + w(m), 0);
+    let chosen = options[options.length - 1];
+    for (const m of options) {
+      q -= w(m);
+      if (q <= 0) {
+        chosen = m;
+        break;
+      }
+    }
+    out.push(chosen);
+  }
+  return out;
+}
+
+/** Modifier words shown in the name (forced ones are already said by base / material). */
+export function namedMods(it: Item): ModId[] {
+  const b = BASE_BY_ID[it.base];
+  const forced = forcedMods(b, it.tier);
+  return (it.mods ?? []).filter((m) => !forced.includes(m));
 }
 
 const ENDINGS: Record<Gender, string> = { m: 'er', f: 'e', n: 'es', p: 'e' };
@@ -244,6 +326,8 @@ export interface MakeOpts {
   base?: string;
   rarity?: Rarity;
   tier?: number;
+  /** Fixed appearance modifiers (monster gear, tests) instead of rolling them. */
+  mods?: ModId[];
 }
 
 function pickBase(s: HasRng, level: number, slot?: ItemSlot): BaseType {
@@ -290,14 +374,20 @@ export function makeItem(s: HasRng & { nextId: number }, level: number, opts: Ma
     item.base = ub.id;
     item.tier = Math.min(TIERS - 1, item.tier + 1);
     item.name = u.name;
+    item.mods = [...u.mods];
     implicits(item, ub);
     for (const [key, k] of u.affixes) item.affixes.push([key, affixValue(AFFIX_BY_KEY[key], level, k * range(s, 0.85, 1))]);
     return item;
   }
 
   implicits(item, b);
+  const mods = opts.mods ?? rollMods(b, rarity, tier, item.look);
+  if (mods.length) item.mods = mods;
+  const words = namedMods(item).map((m) => adj(MODS[m].word, b.gender));
+  const lower = (w: string) => w.charAt(0).toLowerCase() + w.slice(1);
   if (rarity === 0) {
-    item.name = `${materialName(b, tier)} ${b.name}`;
+    const named = words.slice(0, 2);
+    item.name = named.length ? `${named.map((w, i) => (i ? lower(w) : w)).join(' ')} ${b.name}` : `${materialName(b, tier)} ${b.name}`;
     return item;
   }
   const want = rarity === 1 ? int(s, 1, 2) : int(s, 3, 4);
@@ -322,8 +412,10 @@ export function makeItem(s: HasRng & { nextId: number }, level: number, opts: Ma
       suffixes++;
     }
   }
-  if (rarity === 1) item.name = [prefixName, b.name, suffixName].filter(Boolean).join(' ');
-  else item.name = `${pick(s, RARE_WORDS)}-${b.name.split(' ').pop()}`;
+  if (rarity === 1) {
+    const first = [words[0], prefixName].filter(Boolean).map((w, i) => (i ? lower(w) : w));
+    item.name = [...first, b.name, suffixName].filter(Boolean).join(' ');
+  } else item.name = [words[0], `${pick(s, RARE_WORDS)}-${b.name.split(' ').pop()}`].filter(Boolean).join(' ');
   return item;
 }
 

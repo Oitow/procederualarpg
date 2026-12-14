@@ -28,5 +28,10 @@ ausgerüstet wird von Hand im Menü „Ausrüstung“:
   Ist die Tasche voll, wird der schwächste Gegenstand automatisch zerlegt.
 - **Werte** – alle Werte inkl. Aura, letzte Beute, neues Spiel.
 
-Ausrüstung ist am Helden sichtbar (spitzer Zauberhut, Goldkette, Umhang, Hose, Stiefel, Aura-Ring …).
+Ausrüstung ist am Helden sichtbar (spitzer Zauberhut, Goldkette, Umhang, Hose, Stiefel, Aura-Ring …) und sieht
+so aus, wie sie heißt: Ein **löchriger** Hut hat Löcher, ein **zerlumpter** Umhang einen ausgefransten Saum,
+**rostige** und **verbeulte** Rüstung hat Rostflecken und Dellen, dazu **geflickt**, **verkohlt**, **vergoldet**,
+**stachelig**, **runenbesetzt**, **juwelenbesetzt**, **knochenbesetzt**, **frostig** und **flammend**. Das Aussehen
+wird aus dem Gegenstand selbst erzeugt (gleicher Gegenstand → gleiches Aussehen) und steht auf der Karte unter
+„Aussehen“. Einzigartige Gegenstände haben ein festes Erkennungszeichen.
 Der Spielstand wird im Browser gespeichert (falls erlaubt).
