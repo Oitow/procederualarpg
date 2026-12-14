@@ -36,12 +36,36 @@ html, body { height: 100%; margin: 0; background: #070a0f; color: var(--ink); ov
 .tally dd { margin: 0; font-size: 20px; font-weight: 700; }
 .tally .danger dd { color: #ff6a4a; }
 
-.biome { position: absolute; top: 22%; left: 0; right: 0; text-align: center; font-size: 26px; color: #e8dcc0; opacity: 0;
-  text-shadow: 2px 2px #000, -2px 0 #000; letter-spacing: 0.06em; }
-.biome.show { animation: biome 3.2s ease-out; }
+.biome { position: absolute; top: 24%; left: 0; right: 0; text-align: center; color: #e8dcc0; opacity: 0; display: grid; gap: 2px;
+  text-shadow: 2px 2px #000, -2px 0 #000, 0 -2px #000; letter-spacing: 0.06em; }
+.biome span { font-size: 30px; font-weight: 700; }
+.biome small { font-size: 15px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.12em; }
+.biome.boss span { color: #ff6a4a; font-size: 26px; }
+.biome.won span { color: #ffd25a; font-size: 24px; }
+.biome.won small { color: #ffe0a8; }
+.biome.show { animation: biome 3.6s ease-out; }
+
+/* Stage line (under the level) and boss life bar */
+.stage { position: absolute; top: calc(62px + env(safe-area-inset-top, 0px)); left: 10px; display: flex; align-items: center; gap: 8px;
+  text-shadow: 2px 2px #000; }
+.st-text { display: grid; gap: 2px; width: 132px; }
+.st-text b { font-size: 14px; color: #e8dcc0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-text span { font-size: 13px; color: var(--dim); }
+.st-bar { height: 5px; background: #000; border: 1px solid #3a3326; }
+.st-bar i { display: block; height: 100%; width: 0; background: #d8a93a; transition: width 0.2s; }
+button.st-boss { min-height: 36px; font-size: 13px; padding: 0 8px; background: #2a1410; border-color: #7a2a22; color: #ffb0a0; }
+button.st-boss.off { background: #16201a; border-color: #3a5a3a; color: #b0e0b0; }
+.bossbar { position: absolute; top: calc(112px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: min(78%, 380px);
+  display: grid; gap: 3px; text-align: center; text-shadow: 2px 2px #000, -2px 0 #000; }
+.bossbar[hidden] { display: none; }
+.bossbar b { font-size: 16px; color: #ff8a6a; letter-spacing: 0.04em; }
+.bb { height: 12px; background: #000; border: 2px solid #5a1a14; box-shadow: 0 0 0 1px #000; }
+.bb i { display: block; height: 100%; width: 100%; background: linear-gradient(#e0483a, #8a1a12); transition: width 0.15s; }
+.boss-on .toasts { top: calc(160px + env(safe-area-inset-top, 0px)); }
+.pop.boss { color: #ff8a6a; font-size: 18px; }
 @keyframes biome { 0% { opacity: 0; transform: translateY(8px); } 15%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; } }
 
-.toasts { position: absolute; top: calc(64px + env(safe-area-inset-top, 0px)); right: 10px; display: grid; gap: 4px; justify-items: end; max-width: 70%; }
+.toasts { position: absolute; top: calc(108px + env(safe-area-inset-top, 0px)); right: 10px; display: grid; gap: 4px; justify-items: end; max-width: 70%; }
 .toast { background: var(--panel); border: 2px solid var(--line); padding: 3px 8px; font-size: 15px; transition: opacity 0.5s; text-align: right; }
 .toast small { color: var(--dim); font-size: 13px; }
 .toast.eq { border-color: #6b5a2a; }

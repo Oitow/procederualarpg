@@ -346,6 +346,15 @@ export class Terrain {
     }
   }
 
+  /** The route changed (new zone border at `x`): drop chunks that reach past it, streaming rebuilds them. */
+  refreshFrom(x: number): void {
+    for (const [k, c] of this.chunks) {
+      if ((c.cx + 1) * CHUNK < x - 1) continue;
+      this.dispose(c);
+      this.chunks.delete(k);
+    }
+  }
+
   lightsNear(x: number, z: number, max: number): LightSource[] {
     const all: LightSource[] = [];
     for (const c of this.chunks.values()) all.push(...c.lights);

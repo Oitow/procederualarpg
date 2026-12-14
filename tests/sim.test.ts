@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { BAG_SIZE, command, createGame, heroStats, mitigate, simulate, step, type GameEvent } from '../src/sim/sim';
-import { BALANCE } from '../src/sim/data';
+import { BAG_SIZE, command, createGame, heroStats, mitigate, simulate, stageLevel, step, zoneDef, type GameEvent, type GameState } from '../src/sim/sim';
+import { BALANCE, STAGE, ZONES } from '../src/sim/data';
 import { BASES, MODS, SLOTS, SLOT_NAMES, gearStats, makeItem, namedMods, slotsFor } from '../src/sim/items';
 import { appearance } from '../src/sim/looks';
 
@@ -26,7 +26,7 @@ describe('simulation', () => {
     const s = createGame(1);
     simulate(s, 600);
     expect(s.hero.level).toBeGreaterThanOrEqual(8);
-    expect(s.bestDanger).toBeGreaterThanOrEqual(8);
+    expect(s.bestDanger).toBeGreaterThanOrEqual(6);
     expect(s.kills).toBeGreaterThan(120);
     expect(s.gold).toBeGreaterThan(0);
   });
@@ -80,21 +80,125 @@ describe('simulation', () => {
     expect(seen.some((e) => e.kind === 'hit' && e.spell === 'meteor')).toBe(true);
   });
 
-  test('death respawns the hero one step back in danger', () => {
+  test('death in a stage sends the hero one stage back', () => {
     const s = createGame(5);
-    s.danger = 30; // hopeless
+    s.stage = 3;
+    s.danger = 30; // hopeless monsters
     let died = false;
     for (let i = 0; i < 20 * 60 && !died; i++) died = step(s).some((e) => e.kind === 'death');
     expect(died).toBe(true);
     simulate(s, BALANCE.hero.respawnTime + 0.1);
     expect(s.hero.respawn).toBe(0);
     expect(s.hero.life).toBe(heroStats(s.hero.level, s.hero.equipment).maxLife);
-    expect(s.danger).toBe(30 - BALANCE.world.dangerLossOnDeath);
+    expect(s.stage).toBe(2);
+    expect(s.danger).toBe(stageLevel(0, 2));
   });
 
   test('armour mitigates more against small hits', () => {
     expect(mitigate(10, 0)).toBe(10);
     expect(1 - mitigate(5, 10) / 5).toBeGreaterThan(1 - mitigate(50, 10) / 50);
+  });
+});
+
+describe('stages and bosses', () => {
+  /** Run until an event of `kind` shows up (or the time runs out). */
+  const until = (s: GameState, kind: GameEvent['kind'], sec = 600): GameEvent[] => {
+    for (let i = 0; i < sec * 20; i++) {
+      const ev = step(s);
+      if (ev.some((e) => e.kind === kind)) return ev;
+    }
+    return [];
+  };
+  /** Make the hero strong enough to win anything (tests of the flow, not of balance). */
+  const godMode = (s: GameState) => {
+    s.hero.level = 60;
+    s.hero.life = heroStats(60, s.hero.equipment).maxLife;
+  };
+
+  test('stages advance every STAGE.kills kills and raise the monster level', () => {
+    const s = createGame(8);
+    expect([s.zone, s.stage, s.danger]).toEqual([0, 1, 1]);
+    const ev = until(s, 'stage');
+    expect(ev.some((e) => e.kind === 'stage' && e.stage === 2)).toBe(true);
+    expect(s.kills).toBeGreaterThanOrEqual(STAGE.kills);
+    expect(s.danger).toBe(stageLevel(0, 2));
+    expect(zoneDef(0).biome).toBe('pines');
+    expect(ZONES.map((z) => z.biome)).toEqual(['pines', 'deadwood', 'ruins', 'swamp']);
+  });
+
+  test('the boss appears after the last stage; beating it opens the next biome', () => {
+    const s = createGame(9, { autoEquip: true });
+    godMode(s);
+    s.stage = STAGE.perZone;
+    s.stageKills = STAGE.kills - 1;
+    const ev = until(s, 'boss');
+    const boss = ev.find((e) => e.kind === 'boss');
+    expect(boss).toMatchObject({ kind: 'boss', name: ZONES[0].boss.name, zone: 0 });
+    const e = s.enemies.find((x) => x.boss)!;
+    expect(e.maxLife).toBeGreaterThan(5 * s.enemies.filter((x) => !x.boss)[0]?.maxLife || 100);
+    expect(s.danger).toBe(stageLevel(0, STAGE.perZone) + 1);
+    const log = s.log.length;
+    const down = until(s, 'bossDown', 300);
+    expect(down.some((x) => x.kind === 'zone' && x.zone === 1 && x.biome === 'deadwood')).toBe(true);
+    expect([s.zone, s.stage, s.bossesKilled, s.bossId]).toEqual([1, 1, 1, 0]);
+    expect(s.zoneX[1]).toBeGreaterThan(s.hero.x);
+    expect(s.danger).toBe(stageLevel(1, 1));
+    // Boss loot: rare or better
+    const drops = down.filter((x) => x.kind === 'loot');
+    expect(drops.length).toBe(2);
+    for (const d of drops) if (d.kind === 'loot') expect(d.item.rarity).toBeGreaterThanOrEqual(2);
+    expect(s.log.length).toBeGreaterThan(log);
+  });
+
+  test('bosses use special attacks', () => {
+    const s = createGame(10);
+    godMode(s);
+    s.zone = 1; // Morgrath: summon + slam
+    s.stage = STAGE.perZone + 1;
+    s.danger = stageLevel(1, s.stage);
+    s.travel = 99;
+    expect(until(s, 'boss', 5).length).toBeGreaterThan(0);
+    const boss = s.enemies.find((e) => e.boss)!;
+    boss.life = boss.maxLife = 1e9;
+    const seen = new Set<string>();
+    for (let i = 0; i < 20 * 40; i++) for (const e of step(s)) if (e.kind === 'bossSkill' || e.kind === 'slam') seen.add(e.kind === 'slam' ? 'slam!' : e.skill);
+    expect([...seen].sort()).toEqual(['slam', 'slam!', 'summon']);
+  });
+
+  test('defeat at the boss: back to the last stage, no boss until it is cleared again', () => {
+    const s = createGame(11);
+    s.stage = STAGE.perZone + 1;
+    s.danger = 40; // hopeless
+    s.travel = 99;
+    expect(until(s, 'death').length).toBeGreaterThan(0);
+    simulate(s, BALANCE.hero.respawnTime + 0.1);
+    expect(s.stage).toBe(STAGE.perZone);
+    expect(s.bossId).toBe(0);
+    expect(s.enemies.some((e) => e.boss)).toBe(false);
+  });
+
+  test('"Boss automatisch angreifen" off: the last stage is farmed again', () => {
+    const s = createGame(12);
+    godMode(s);
+    command(s, { kind: 'autoBoss', on: false });
+    s.stage = STAGE.perZone;
+    s.stageKills = STAGE.kills - 1;
+    simulate(s, 120);
+    expect(s.stage).toBe(STAGE.perZone);
+    expect(s.bossesKilled).toBe(0);
+    expect(s.enemies.some((e) => e.boss)).toBe(false);
+    command(s, { kind: 'autoBoss', on: true });
+    expect(until(s, 'boss', 300).length).toBeGreaterThan(0);
+  });
+
+  test('boss runs are deterministic and survive a JSON round trip', () => {
+    const a = createGame(13, { autoEquip: true });
+    simulate(a, 400);
+    expect(a.bossesKilled + a.deaths).toBeGreaterThan(0);
+    const b = JSON.parse(JSON.stringify(a)) as GameState;
+    simulate(a, 300);
+    simulate(b, 300);
+    expect(JSON.stringify(b)).toBe(JSON.stringify(a));
   });
 });
 

@@ -14,26 +14,34 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
    Nebenhand, Aura), MANUAL equipping from a bag (36) via sim commands, equipment menu; hero ~50–60 art px tall
 2c. ✅ Procedural looks – appearance modifiers (Zerlumpt, Löchrig, Geflickt, Rostig, Verbeult, Verkohlt, Vergoldet,
    Stachelig, Runenbesetzt, Juwelenbesetzt, Knochenbesetzt, Frostig, Flammend) in the name and on the model
-3. World – zones with level, monster pool, boss; push vs. farm
+3. ✅ World – zones (biome cycle, acts) of 5 stages with level + monster pool, boss per biome (slam / summon /
+   charge, boss bar, guaranteed rare+ loot), biome change along the road, defeat → back to the last stage,
+   toggle „Boss: auto / farmen“ (push vs. farm). Round character models (ellipsoids + capsules)
 4. Classes & skills – 3 classes, auto-cast skills, small passive tree
 5. Idle – offline progress (`simulate`), prestige
 6. Depth – crafting, uniques, elements/resists, elites
 
 ## Layout
-- `src/sim/` – **pure simulation, no DOM.** `data.ts` = balance numbers, monster table, spells (tune here),
+- `src/sim/` – **pure simulation, no DOM.** `data.ts` = balance numbers, monster table, spells, `ZONES` (biome,
+  weighted monster pool, `BossDef`: name, shape, multipliers, skills, adds), `STAGE` (5 stages × 12 kills, level =
+  1 + zone·6 + stage−1, boss +1), `BOSS` (skill timings, drops) – tune here,
   `items.ts` = slots (`ItemSlot` where an item goes – `ring` fits `ring1`/`ring2` – vs. equipment `Slot`), base types
   (incl. implicit stats for jewellery/auras), materials, affixes, uniques, name generation, `gearStats`, `salvageValue`,
   `sim.ts` = `createGame(seed, {loot, autoEquip})`, `step(state)` (fixed 0.05 s tick, returns `GameEvent[]`),
-  `simulate(state, sec)`, `command(state, cmd)` (equip / unequip / salvage / salvageWorse / seen – the menu's only way
-  to change gear; deterministic, no rng), `heroStats(level, equipment)`, `power()` + `upgrade()` (score, best slot),
+  `simulate(state, sec)`, `command(state, cmd)` (equip / unequip / salvage / salvageWorse / seen / autoBoss – the
+  menu's only way to change gear; deterministic, no rng), stage flow: `state.zone/stage/stageKills/bossId/zoneX`
+  (`danger` = stage level; `stage = perZone + 1` = boss fight, the boss spawns `BOSS.ahead` m up the road;
+  `bossTick` runs slam/summon/charge; boss down → `zoneX[next] = x + 26`, events `stage/boss/bossSkill/slam/
+  bossDown/zone`; death → one stage back, at the boss → last stage), `heroStats(level, equipment)`, `power()` + `upgrade()` (score, best slot),
   `withItem()` (two-handed weapon ↔ offhand). Drops go to `state.bag` (36); full bag → the weakest of bag + drop is
   salvaged. `autoEquip: true` (tests, balance, later offline) equips by power instead.
   Item looks: `items.ts` `MODS` / `rollMods` (rolled from the item's own `look` seed – never the game rng, so looks
   can't change balance; tier-0 metal is always rusty, the Fetzenumhang always tattered; uniques have fixed mods),
   `namedMods` (words in the name), `looks.ts` `appearance(item)` = deterministic plain descriptor (holes in (u, v),
   tatter depth, dents, rust, char, patches, decoration counts, element) that the renderer turns into geometry. Positions are (x, z); the hero follows the road
-  (`world.ts`: `pathZ(x)`, biomes) between fights, packs spawn on a ring around him and surround him (separation).
-  State is plain JSON (localStorage `gloomvale-idle.save.v3`, keep compatible or bump `version`).
+  (`world.ts`: `pathZ(x)`, biomes follow the route of zone borders: `setRoute(state.zoneX)` from the view,
+  `zoneAt(x)`, 14 m blend + 12 % noise variety) between fights, packs spawn on a ring around him and surround him (separation).
+  State is plain JSON (localStorage `gloomvale-idle.save.v4`, `version: 4`; keep compatible or bump `version`).
   `rng.ts` = mulberry32, state in `state.rng` → deterministic. `noise.ts` = hash/value noise (1D + 2D).
 - `src/game/` – the renderer (reads state + events only):
   `pixel.ts` low-res colour+depth target + normal pass → nearest upscale, depth outlines, normal creases, grade,
@@ -44,18 +52,22 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
   `terrain.ts` streamed 16 m chunks (ground mesh + one merged vertex-coloured props mesh + swamp water),
   `groundHeight(x,z)` incl. craters (everything stands on it), `addCrater` rebuilds affected chunks, light sources.
   `parts.ts` rig/bone/layer system (one merged mesh per bone and layer, one material per rig → cheap hit flash;
-  `Layer.raw` takes pre-built triangles), `models.ts` rigs (hero, rat, bat, skeleton, ghoul, wolf) + procedural
-  animation (`animate(rig, pose)`); characters are scaled by `CHAR_SCALE` (1.12) against the world,
+  `Layer.ball` = ellipsoid, `Layer.limb` = tapered round-ended capsule (cached `capsule()` templates), `Layer.raw`
+  takes pre-built triangles), `models.ts` round rigs (hero, rat, bat, skeleton, ghoul, wolf, bog) + `bossParts`
+  (per-zone crown/horns/armour/mushrooms, tint, `BOSS_SCALE` 1.9) + procedural animation (`animate(rig, pose)`;
+  `rig.skirts` = robe/hauberk halves that follow the thighs); characters are scaled by `CHAR_SCALE` (1.12),
   `cloth.ts` subdivided gear surfaces: `lathe` (polygon cross-section × profile, u = 0 front, v = 0 hem/edge, `bend`
   for bent tips) and two-sided `sheet` (cloaks) built from cells → per-cell skip/colour, per-vertex displacement,
-  `gear.ts` visible equipment per slot (`dress`, standard look per base type), colours by material tier (+ dye per
+  `gear.ts` visible equipment per slot (`dress`, standard look per base type; body shells are elliptic lathes
+  `boxTube`, `band` = round belt, `skirt` = split skirt), colours by material tier (+ dye per
   item seed) + rarity; `look()` maps `appearance()` onto a `Surface` (cut cells for holes/tatters with pale frayed
   rims and a dark lining behind, noise dents, rust/char/patch colours, gold seams) and `decorate()` adds spikes,
   runes, gems, bones, icicles, embers on the collected surface points (box parts of weapons get stains/bends);
   skeletons reuse it (rusty, dented gear). The aura is a ground ring on `rig.aura` + sparks from `main.ts`,
   frost/flame gear sheds particles,
-  `fx.ts` particles via 2 instanced meshes, meteor, rings, flash light, swoosh, `hud.ts` DOM HUD + panel + floating
-  numbers + equipment menu (tabs Held / Tasche / Werte, sticky item card with comparison, upgrade badge),
+  `fx.ts` particles via 2 instanced meshes, meteor, rings, boss `telegraph` (growing red ring) + `slam`, flash light,
+  swoosh, `hud.ts` DOM HUD (stage line + auto-boss switch, boss bar, `banner()` for new biome / boss / victory) +
+  panel + floating numbers + equipment menu (tabs Held / Tasche / Werte, sticky item card with comparison, upgrade badge),
   `main.ts` loop (interpolation, speed 1×/2×/4×, events → visuals, camera/zoom input, pooled lights, save,
   `syncGear` rebuilds only slots whose item id changed).
 - Portrait phone first: full-screen view, compact overlay; equipment menu is a bottom sheet (side sheet in landscape).
@@ -94,3 +106,10 @@ The old 3D prototype (procedural meshes, three.js) lives on branch `claude/arpg-
 - Keep the lantern light where it is (moving it towards the hero's front blows out the colours); a weak `fill` light
   from the camera side lights faces.
 - Balance with 13 slots: affix rolls × `AFFIX_K` 0.8, implicits × 0.5, drop chance 0.12 → loot+auto best danger 27–29.
+- Stages (60 min, seeds 1–5): no loot → boss 1 at 11–16 min, then a wall at boss 2 (danger 12); loot+auto → 3–4
+  bosses (5 / 10–13 / 26–35 / 41–56 min), best danger 24–30. No deaths in the first 3 min.
+- Round shapes: sphere template 10×7, capsules 8 segments – reads round at ~50 art px; ~2.5k triangles per character
+  (×3 passes). Gear shells must stay a bit outside the body ellipsoids or the body pokes through.
+- Fireflies: `THREE.Points` size 1 art px, dim additive vertex colours that pulse – size 2 / full colour looked like
+  big bright squares. Keep glow particles ≤ 0.035 m and below full brightness.
+- Debug monsters with `moveSpeed: 0` → guard divisions in the view (NaN poses make rigs vanish silently).

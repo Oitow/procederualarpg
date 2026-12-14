@@ -5,6 +5,15 @@ Ein Idle-/Auto-Battler-ARPG im Geist von Diablo 2 / Path of Exile, dargestellt a
 entlang durch Kiefernforst, Totenhain, Alte Ruinen und Nebelmoor. Gegner kommen von allen Seiten, er kämpft,
 wirkt Meteor und Frostnova (Einschläge reißen Krater in den Boden), findet Beute und trägt sie sichtbar.
 
+Jedes Gebiet besteht aus **5 Etappen** (je 12 Kills, jede Etappe eine Gefahrenstufe höher, Fortschritt oben links:
+„Etappe 3/5 · Totenhain“). Nach der letzten Etappe wartet der **Boss** des Gebiets mit eigenem Lebensbalken und
+Spezialangriffen (Bodenstampfer mit Warnring und Krater, Diener rufen, Sturmangriff):
+Grimmfang der Rudelvater (Kiefernforst), Morgrath der Knochenfürst (Totenhain), Vargul der Grabschänder
+(Alte Ruinen) und Mutter Schlick (Nebelmoor). Bosse lassen garantiert seltene Beute fallen, oft ein Unikat.
+Sieg → die Straße führt sichtbar ins nächste Gebiet („Neues Gebiet: …“), nach dem Nebelmoor beginnt Akt II.
+Niederlage → zurück zur letzten Etappe, dort farmen und erneut versuchen. Der Schalter „Boss: auto / farmen“
+entscheidet, ob der Held den Boss automatisch angreift oder die letzte Etappe weiter farmt.
+
 ```bash
 npm install
 npm run dev             # http://localhost:5173
@@ -15,7 +24,8 @@ npm run build:artifact  # eine einzelne HTML-Seite: dist-artifact/gloomvale.html
 - `src/sim/` – reine Spiellogik (deterministisch, Tick-basiert, 2D-Ebene, ohne DOM). Balancing in `src/sim/data.ts`,
   Gegenstände (Seltenheit, Basistypen, Materialstufen, Affixe, Unikate, deutsche Namen) in `src/sim/items.ts`.
 - `src/game/` – Renderer und Oberfläche: Pixel-Pipeline, gestreamtes Gelände mit Hügeln, Senken und Kratern,
-  Figuren aus Quadern mit prozeduraler Animation und sichtbarer Ausrüstung, Effekte, HUD.
+  runde Figuren (Kugeln, Kapseln, gedrehte Profile) mit prozeduraler Animation und sichtbarer Ausrüstung, Bosse,
+  Effekte, HUD.
 
 Bedienung: Zoomen mit zwei Fingern, Mausrad oder +/−; Tempo 1×/2×/4×. Beute landet in der **Tasche** (36 Plätze);
 ausgerüstet wird von Hand im Menü „Ausrüstung“:

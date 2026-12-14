@@ -3,9 +3,10 @@
 // (paper doll with all 13 slots, bag with filters, item card with comparison, stats). All text German.
 // Equipment changes go through the sim as commands (`actions.command`).
 
-import { BALANCE, SPELLS, type SpellId } from '../sim/data';
+import { ACT_NAMES, BALANCE, SPELLS, STAGE, type SpellId } from '../sim/data';
 import { BASE_BY_ID, ITEM_SLOT_NAMES, MODS, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
-import { BAG_SIZE, heroStats, upgrade, withItem, type Command, type GameEvent, type GameState, type HeroStats } from '../sim/sim';
+import { BAG_SIZE, actOf, heroStats, inBossFight, upgrade, withItem, zoneDef, type Command, type GameEvent, type GameState, type HeroStats } from '../sim/sim';
+import { BIOME_NAMES } from '../sim/world';
 import { AURA_COLORS, RARITY_COLORS } from './gear';
 
 const fmt = (n: number) => Math.floor(n).toLocaleString('de-DE');
@@ -74,7 +75,12 @@ export class Hud {
           <div><dt>Kills</dt><dd id="h-kills"></dd></div>
         </dl>
       </header>
-      <div id="biome" class="biome"></div>
+      <div class="stage">
+        <div class="st-text"><b id="st-zone"></b><span id="st-step"></span><div class="st-bar"><i id="st-bar"></i></div></div>
+        <button id="b-boss" class="st-boss" aria-pressed="true" title="Boss automatisch angreifen"></button>
+      </div>
+      <div id="bossbar" class="bossbar" hidden><b id="boss-name"></b><div class="bb"><i id="boss-life"></i></div></div>
+      <div id="biome" class="biome"><small id="bn-sub"></small><span id="bn-title"></span></div>
       <div id="toasts" class="toasts" aria-live="polite"></div>
       <div class="zoom" role="group" aria-label="Zoom">
         <button id="z-in" aria-label="Hineinzoomen">+</button>
@@ -90,7 +96,7 @@ export class Hud {
           <button id="b-gear" class="gear">Ausrüstung<span id="badge" class="badge" hidden></span></button>
         </div>
       </footer>
-      <div id="dead" class="dead" hidden>Gefallen … <small>Die Gefahr sinkt.</small></div>
+      <div id="dead" class="dead" hidden>Gefallen … <small id="dead-why"></small></div>
       <section id="panel" class="panel" hidden aria-label="Ausrüstung">
         <div class="sheet">
           <div class="ph">
@@ -110,6 +116,9 @@ export class Hud {
       this.speed = this.speed === 4 ? 1 : this.speed * 2;
       this.el['b-speed'].textContent = `${this.speed}×`;
       actions.setSpeed(this.speed);
+    });
+    this.el['b-boss'].addEventListener('click', () => {
+      if (this.state) actions.command({ kind: 'autoBoss', on: !this.state.autoBoss });
     });
     this.el['z-in'].addEventListener('click', () => actions.zoom(-1));
     this.el['z-out'].addEventListener('click', () => actions.zoom(1));
@@ -207,10 +216,12 @@ export class Hud {
     setTimeout(() => t.remove(), 3200);
   }
 
-  biome(name: string): void {
+  /** Big centred banner: new biome, boss appears, boss defeated. */
+  banner(title: string, sub: string, cls: 'zone' | 'boss' | 'won'): void {
     const b = this.el.biome;
-    b.textContent = name;
-    b.classList.remove('show');
+    this.el['bn-title'].textContent = title;
+    this.el['bn-sub'].textContent = sub;
+    b.className = 'biome ' + cls;
     void b.offsetWidth;
     b.classList.add('show');
   }
@@ -230,7 +241,7 @@ export class Hud {
         this.panelDirty = true;
         this.badgeDirty = true;
       } else if (e.kind === 'levelup') this.toast(`<b class="gold">Stufe ${e.level}!</b>`, 'eq');
-      else if (e.kind === 'danger' && e.level % 5 === 0) this.toast(`Gefahr <b class="red">${e.level}</b>`);
+      else if (e.kind === 'stage' && e.stage > 1 && e.stage <= STAGE.perZone && !s.hero.respawn) this.toast(`Etappe <b class="gold">${e.stage}/${STAGE.perZone}</b> <small>Gefahr ${s.danger}</small>`);
     }
     if (events.some((e) => e.kind === 'levelup')) this.panelDirty = true;
   }
@@ -264,6 +275,8 @@ export class Hud {
       (el.firstChild as HTMLElement).style.height = `${k * 100}%`;
     }
     this.el.dead.hidden = h.respawn <= 0;
+    if (h.respawn > 0) this.set('dead-why', s.bossId || inBossFight(s) ? 'Zurück zur letzten Etappe.' : 'Eine Etappe zurück.');
+    this.stage(s);
     if (this.badgeDirty) {
       this.badgeDirty = false;
       const n = s.bag.filter((it) => it.id > s.seenId && upgrade(s, it).ratio > 1.0001).length;
@@ -271,6 +284,33 @@ export class Hud {
       this.el.badge.textContent = String(n);
     }
     if (this.open && this.panelDirty) this.renderPanel(s);
+  }
+
+  /** Stage line (biome, act, stage progress), the auto-boss switch and the boss life bar. */
+  private stage(s: GameState): void {
+    const act = actOf(s.zone);
+    const biome = BIOME_NAMES[zoneDef(s.zone).biome];
+    this.set('st-zone', act > 0 ? `Akt ${ACT_NAMES[act] ?? act + 1} · ${biome}` : biome);
+    const boss = inBossFight(s);
+    this.set('st-step', boss ? (s.bossId ? 'Bosskampf' : 'Der Boss naht …') : `Etappe ${s.stage}/${STAGE.perZone}`);
+    this.width('st-bar', boss ? 1 : s.stageKills / STAGE.kills);
+    const auto = s.autoBoss ? 'Boss: auto' : 'Boss: farmen';
+    if (this.last.get('b-boss') !== auto) {
+      this.set('b-boss', auto);
+      this.el['b-boss'].setAttribute('aria-pressed', String(s.autoBoss));
+      this.el['b-boss'].classList.toggle('off', !s.autoBoss);
+    }
+    const e = s.bossId ? s.enemies.find((x) => x.id === s.bossId && x.dead === 0) : undefined;
+    const on = !!e && e.age >= 0;
+    if (this.last.get('bossbar') !== String(on)) {
+      this.last.set('bossbar', String(on));
+      this.el.bossbar.hidden = !on;
+      document.body.classList.toggle('boss-on', on);
+    }
+    if (e && on) {
+      this.set('boss-name', zoneDef(e.boss!.zone).boss.name);
+      this.width('boss-life', e.life / e.maxLife);
+    }
   }
 
   /** Mark the menu for a redraw (e.g. after a level-up or a restart). */

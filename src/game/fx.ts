@@ -114,6 +114,8 @@ interface Ring {
   age: number;
   life: number;
   r: number;
+  /** Telegraph: grows to full size and brightens instead of fading. */
+  grow?: boolean;
 }
 
 export class Fx {
@@ -240,13 +242,31 @@ export class Fx {
     }
   }
 
-  private ring(x: number, z: number, r: number, color: string, life: number): void {
+  /** Boss warning: a red ring grows on the ground until the hit lands. */
+  telegraph(x: number, z: number, r: number, delay: number): void {
+    this.ring(x, z, r, '#ff3a22', delay, true);
+  }
+
+  /** Boss ground slam: debris, dust ring, flash. */
+  slam(x: number, z: number, r: number): void {
+    const y = groundHeight(x, z);
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * 6.28;
+      const k = rnd(2, 6);
+      const s = rnd(0.08, 0.22);
+      this.solid.add({ x: x + Math.sin(a) * 0.6, y: y + 0.2, z: z + Math.cos(a) * 0.6, vx: Math.sin(a) * k, vy: rnd(2, 6), vz: Math.cos(a) * k, sx: s, sy: s, sz: s, life: rnd(1.2, 2.2), spin: rnd(5, 12), color: ['#3b2e20', '#4a3a28', '#5a4a38', '#2a2218'][i % 4] });
+    }
+    this.ring(x, z, r * 1.1, '#ffb070', 0.5);
+    this.flash(x, y, z, '#ff9a60', 26);
+  }
+
+  private ring(x: number, z: number, r: number, color: string, life: number, grow = false): void {
     const mesh = new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(x, groundHeight(x, z) + 0.15, z);
     mesh.layers.set(1);
     this.scene.add(mesh);
-    this.rings.push({ mesh, age: 0, life, r });
+    this.rings.push({ mesh, age: 0, life, r, grow });
   }
 
   private flash(x: number, y: number, z: number, color: string, peak: number): void {
@@ -292,8 +312,8 @@ export class Fx {
       const r = this.rings[i];
       r.age += dt;
       const k = r.age / r.life;
-      r.mesh.scale.setScalar(0.2 + k * r.r);
-      (r.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - k;
+      r.mesh.scale.setScalar(r.grow ? r.r * (0.15 + 0.85 * k) : 0.2 + k * r.r);
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = r.grow ? 0.35 + 0.6 * k : 1 - k;
       if (k >= 1) {
         this.scene.remove(r.mesh);
         (r.mesh.material as THREE.Material).dispose();

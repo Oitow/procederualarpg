@@ -106,11 +106,19 @@ export function dressHero(r: Rig, slot: Slot, eq: Partial<Record<Slot, Item>>): 
 
 let monsterGear = { rng: 1234567, nextId: 1 };
 
-export function buildMonster(kind: Exclude<Kind, 'hero'>, champion: boolean, seed: number): Rig {
-  const r = kind === 'rat' ? rat() : kind === 'bat' ? bat() : kind === 'skeleton' ? skeleton(champion, seed) : kind === 'wolf' ? wolf() : ghoul();
+/** How much bigger bosses are than their kind. */
+export const BOSS_SCALE = 1.9;
+
+export function buildMonster(kind: Exclude<Kind, 'hero'>, champion: boolean, seed: number, boss?: number): Rig {
+  const r = kind === 'rat' ? rat() : kind === 'bat' ? bat() : kind === 'skeleton' ? skeleton(champion, seed, boss !== undefined) : kind === 'wolf' ? wolf() : kind === 'bog' ? bog() : ghoul();
   r.root.scale.setScalar(CHAR_SCALE);
   r.height *= CHAR_SCALE;
-  if (champion) {
+  if (boss !== undefined) {
+    r.boss = boss;
+    bossParts(r, boss);
+    r.root.scale.setScalar(BOSS_SCALE * CHAR_SCALE);
+    r.height *= BOSS_SCALE;
+  } else if (champion) {
     r.root.scale.setScalar(1.3 * CHAR_SCALE);
     r.height *= 1.3;
     r.mat.color.set('#c8d4ff');
@@ -120,7 +128,7 @@ export function buildMonster(kind: Exclude<Kind, 'hero'>, champion: boolean, see
   return r;
 }
 
-function skeleton(champion: boolean, seed: number): Rig {
+function skeleton(champion: boolean, seed: number, boss = false): Rig {
   const r = newRig('skeleton', 1.8, 'slash');
   humanoidBones(r, { hipY: 0.86, thigh: 0.4, shin: 0.42, shoulderX: 0.22, shoulderY: 0.48, upper: 0.3, fore: 0.28, headY: 0.58 });
   const L = new Layer(r, 'body');
@@ -161,6 +169,7 @@ function skeleton(champion: boolean, seed: number): Rig {
   L.ball(r.jaw, [0.17, 0.05, 0.14], [0, -0.03, 0.035], bone);
   L.box(r.jaw, [0.12, 0.025, 0.02], [0, -0.005, 0.095], '#efe8d4');
   L.commit();
+  if (boss) return r;
   // Rusty gear; champions are better armed
   const g = monsterGear;
   g.rng = (seed * 2654435761) | 0;
@@ -213,7 +222,7 @@ function ghoul(): Rig {
 
 function rat(): Rig {
   const r = newRig('rat', 0.55, 'bite');
-  r.hips.position.y = 0.24;
+  r.hips.position.y = r.hipY = 0.24;
   const L = new Layer(r, 'body');
   const fur = '#6f6052';
   const fur2 = '#7d6c5c';
@@ -252,7 +261,7 @@ function rat(): Rig {
 
 function wolf(): Rig {
   const r = newRig('wolf', 0.95, 'bite');
-  r.hips.position.y = 0.56;
+  r.hips.position.y = r.hipY = 0.56;
   const L = new Layer(r, 'body');
   const fur = '#4a4f5a';
   const dark = '#30333b';
@@ -330,6 +339,102 @@ function bat(): Rig {
   return r;
 }
 
+function bog(): Rig {
+  const r = newRig('bog', 0.85, 'bite');
+  r.hips.position.y = r.hipY = 0.3;
+  const L = new Layer(r, 'body');
+  const skin = '#4a5a3a';
+  const dark = '#33402a';
+  const belly = '#7a7a52';
+  // Round, squat body with a pale belly and mossy lumps; reeds grow out of its back
+  L.ball(r.hips, [0.66, 0.5, 0.64], [0, 0.06, -0.04], skin);
+  L.ball(r.hips, [0.5, 0.3, 0.42], [0, -0.07, 0.1], belly);
+  for (const [x, y, z, d] of [[0.16, 0.27, -0.1, 0.16], [-0.14, 0.26, 0.02, 0.14], [0.02, 0.3, -0.2, 0.15], [-0.2, 0.18, -0.22, 0.12]] as const) L.ball(r.hips, [d, d * 0.7, d], [x, y, z], dark);
+  for (const [x, z, a] of [[0.08, -0.12, 0.2], [-0.06, -0.16, -0.25], [0.0, -0.05, 0.05]] as const) {
+    L.limb(r.hips, 0.012, 0.01, 0.34, [x, 0.6, z], '#6a5a32', [0, 0, a], { seg: 5 });
+    L.ball(r.hips, [0.035, 0.08, 0.035], [x - Math.sin(a) * 0.0, 0.62, z], '#4a3420');
+  }
+  r.spine = pivot(r.hips, 0, 0.04, 0.2);
+  r.head = pivot(r.spine, 0, 0.04, 0.12);
+  L.ball(r.head, [0.5, 0.26, 0.34], [0, 0.02, 0.06], skin);
+  for (const sx of [-1, 1]) {
+    L.ball(r.head, [0.12, 0.12, 0.12], [sx * 0.13, 0.15, 0.06], '#b8b060');
+    L.ball(r.head, [0.05, 0.06, 0.03], [sx * 0.135, 0.16, 0.115], '#ffd23a', undefined, true);
+  }
+  r.jaw = pivot(r.head, 0, -0.06, -0.02);
+  L.ball(r.jaw, [0.46, 0.1, 0.34], [0, -0.03, 0.1], dark);
+  for (let i = 0; i < 5; i++) L.add(r.jaw, 'cone4', [0.025, 0.05, 0.02], [-0.12 + i * 0.06, 0.03, 0.24 - Math.abs(i - 2) * 0.02], '#e0d8b0');
+  for (const [x, z, parent] of [[-0.24, 0.04, r.spine], [0.24, 0.04, r.spine], [-0.26, -0.2, r.hips], [0.26, -0.2, r.hips]] as const) {
+    const leg = pivot(parent, x, -0.12, z);
+    L.limb(leg, 0.075, 0.05, 0.12, [0, 0, 0], skin, [0, 0, -Math.sign(x) * 0.4]);
+    L.ball(leg, [0.13, 0.05, 0.16], [Math.sign(x) * 0.05, -0.15, 0.03], dark);
+    r.thighs.push(leg);
+  }
+  L.commit();
+  return r;
+}
+
+/** Boss extras per zone: crowns, horns, armour, glowing marks; recoloured body. */
+function bossParts(r: Rig, zone: number): void {
+  const L = new Layer(r, 'boss');
+  const g = { rng: 4242 + zone, nextId: 1 };
+  const bone = '#e8dcc0';
+  const gold = '#e8b84a';
+  switch (zone % 4) {
+    case 0: {
+      // Grimmfang: bone spikes along the back, horns, burning red eyes, dark fur
+      r.mat.color.set('#b8a8c8');
+      for (let i = 0; i < 5; i++) L.add(i < 3 ? r.spine! : r.hips, 'cone', [0.07, 0.2 - i * 0.02, 0.07], [0, 0.26 - i * 0.02, i < 3 ? 0.18 - i * 0.12 : 0.02 - (i - 3) * 0.16], bone, [-0.5, 0, 0]);
+      for (const sx of [-1, 1]) {
+        L.add(r.head!, 'cone', [0.07, 0.22, 0.07], [sx * 0.1, 0.17, -0.06], bone, [-0.9, 0, -sx * 0.5]);
+        L.ball(r.head!, [0.06, 0.045, 0.02], [sx * 0.07, 0.07, 0.165], '#ff3322', undefined, true);
+      }
+      break;
+    }
+    case 1: {
+      // Morgrath: golden crown, rune axe, tattered cape, violet eyes
+      r.cloak = pivot(r.spine!, 0, 0.52, -0.12);
+      dress(r, 'head', makeItem(g, 20, { base: 'crown', rarity: 2, tier: 4, mods: ['gems'] }), false);
+      dress(r, 'weapon', makeItem(g, 20, { base: 'axe', rarity: 2, tier: 3, mods: ['runes', 'spiked'] }), false);
+      dress(r, 'cloak', makeItem(g, 20, { base: 'rag', rarity: 0, tier: 3, mods: ['tattered', 'holes'] }), false);
+      r.style = 'slash';
+      for (const sx of [-1, 1]) {
+        L.ball(r.head!, [0.04, 0.04, 0.02], [sx * 0.056, 0.15, 0.13], '#c070ff', undefined, true);
+        L.add(r.shoulders[sx < 0 ? 0 : 1], 'cone', [0.06, 0.16, 0.06], [sx * 0.04, 0.08, 0], bone, [0, 0, -sx * 0.4]);
+        L.ball(r.shoulders[sx < 0 ? 0 : 1], [0.15, 0.1, 0.15], [0, 0.02, 0], '#3a3442');
+      }
+      break;
+    }
+    case 2: {
+      // Vargul: great horns, iron shoulder plates with spikes, a heavy belt, reddish skin
+      r.mat.color.set('#d8a8a0');
+      for (const sx of [-1, 1]) {
+        L.add(r.head!, 'cone', [0.09, 0.3, 0.09], [sx * 0.14, 0.24, 0.05], bone, [-0.3, 0, -sx * 0.7]);
+        const sh = r.shoulders[sx < 0 ? 0 : 1];
+        L.ball(sh, [0.27, 0.17, 0.25], [sx * 0.02, 0.05, 0], '#5a5e66');
+        for (let k = 0; k < 3; k++) L.add(sh, 'cone4', [0.05, 0.13, 0.05], [sx * 0.04, 0.14, -0.08 + k * 0.08], '#aeb8bf', [0, 0, -sx * 0.3]);
+        L.ball(r.head!, [0.065, 0.055, 0.02], [sx * 0.07, 0.16, 0.265], '#ff7a1a', undefined, true);
+      }
+      lathe(L, r.hips, { seg: 14, rings: [[0.23, -0.04], [0.235, 0.02], [0.23, 0.08]], sz: 0.8, color: new THREE.Color('#3a2a1a') });
+      L.ball(r.hips, [0.12, 0.1, 0.04], [0, 0.02, 0.2], gold);
+      break;
+    }
+    default: {
+      // Mutter Schlick: crown of glowing mushrooms, pustules, slimy green
+      r.mat.color.set('#a8c8a0');
+      for (let i = 0; i < 5; i++) {
+        const a = -1 + i * 0.5;
+        const x = Math.sin(a) * 0.2;
+        const z = -0.08 + Math.cos(a) * 0.06;
+        L.limb(r.hips, 0.025, 0.02, 0.1, [x, 0.38, z], '#d8d0b0', [Math.PI, 0, 0], { seg: 6 });
+        L.ball(r.hips, [0.13, 0.06, 0.13], [x, 0.49, z], i % 2 ? '#c84a3a' : '#d8a04a');
+      }
+      for (const [x, y, z] of [[0.24, 0.12, 0.05], [-0.22, 0.2, -0.1], [0.1, 0.24, -0.25], [-0.26, 0.02, 0.1]] as const) L.ball(r.hips, [0.06, 0.06, 0.06], [x, y, z], '#9aff6a', undefined, true);
+    }
+  }
+  if (L.parts.length) L.commit();
+}
+
 // ------------------------------------------------------------------ animation
 
 export interface Pose {
@@ -386,7 +491,7 @@ function attackKey(r: Rig, p: Pose): Key | null {
 export function animate(r: Rig, p: Pose): void {
   r.body.position.set(0, 0, 0);
   r.body.rotation.set(0, 0, 0);
-  if (r.kind === 'rat' || r.kind === 'wolf') quadruped(r, p);
+  if (r.kind === 'rat' || r.kind === 'wolf' || r.kind === 'bog') quadruped(r, p);
   else if (r.kind === 'bat') batAnim(r, p);
   else humanoid(r, p);
   // Hit recoil: lean back and slide a little
@@ -506,8 +611,9 @@ function humanoid(r: Rig, p: Pose): void {
 
 function quadruped(r: Rig, p: Pose): void {
   const wolf = r.kind === 'wolf';
+  const bogK = r.kind === 'bog';
   const sp = p.speed;
-  const f = wolf ? 1 : 1.6;
+  const f = wolf ? 1 : bogK ? 1.2 : 1.6;
   const ph = p.phase * f;
   // Trot: diagonal pairs (front-right with back-left)
   const legs = r.thighs;
@@ -516,8 +622,10 @@ function quadruped(r: Rig, p: Pose): void {
     l.rotation.x = Math.sin(ph + offs[i]) * (wolf ? 0.7 : 0.9) * sp;
   });
   r.shins.forEach((l, i) => (l.rotation.x = Math.max(0, Math.cos(ph + offs[i])) * 0.9 * sp * (i < 2 ? -1 : 1)));
-  const base = wolf ? 0.56 : 0.24;
-  r.hips.position.y = base + Math.abs(Math.sin(ph)) * (wolf ? 0.05 : 0.025) * sp + Math.sin(p.t * 2) * 0.006;
+  const base = r.hipY ?? 0.24;
+  // The bog creature waddles and breathes with its whole body
+  r.hips.position.y = base + Math.abs(Math.sin(ph)) * (wolf ? 0.05 : bogK ? 0.07 : 0.025) * sp + Math.sin(p.t * 2) * (bogK ? 0.02 : 0.006);
+  if (bogK) r.hips.scale.set(1 + Math.sin(p.t * 2) * 0.03, 1 - Math.sin(p.t * 2) * 0.03, 1);
   r.hips.rotation.x = Math.sin(ph * 2) * 0.05 * sp;
   r.spine!.rotation.set(Math.sin(ph) * 0.06 * sp, Math.sin(ph) * 0.1 * sp, 0);
   const head = r.head!;

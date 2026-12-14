@@ -50,7 +50,7 @@ export function capsule(r0: number, r1: number, len: number, seg = 8): Float32Ar
   return t;
 }
 
-export type Kind = 'hero' | 'rat' | 'bat' | 'skeleton' | 'ghoul' | 'wolf';
+export type Kind = 'hero' | 'rat' | 'bat' | 'skeleton' | 'ghoul' | 'wolf' | 'bog';
 export type AttackStyle = 'slash' | 'smash' | 'stab' | 'claw' | 'bite' | 'swoop';
 
 export interface Rig {
@@ -83,6 +83,10 @@ export interface Rig {
   /** Colours of the body (for shatter particles). */
   colors: string[];
   height: number;
+  /** Rest height of the hips (quadrupeds). */
+  hipY?: number;
+  /** Boss of zone n (bigger, extra parts). */
+  boss?: number;
   style: AttackStyle;
   /** Meshes per layer ('body' or a gear slot) so a slot can be rebuilt alone. */
   layers: Map<string, THREE.Mesh[]>;

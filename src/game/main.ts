@@ -2,10 +2,10 @@
 // The view interpolates between the last two sim states and reacts to sim events.
 
 import * as THREE from 'three';
-import { BALANCE, MONSTER_BY_ID, SPELLS } from '../sim/data';
+import { BALANCE, BOSS, SPELLS } from '../sim/data';
 import { BAG_SIZE, command, createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
 import { SLOTS, isTwoHanded, makeItem, type ModId, type Slot } from '../sim/items';
-import { BIOME_NAMES, biomeAt } from '../sim/world';
+import { BIOME_NAMES, routeBiome, setRoute, zoneAt } from '../sim/world';
 import { Fx } from './fx';
 import { AURA_COLORS, RARITY_COLORS } from './gear';
 import { Hud, Overlay } from './hud';
@@ -14,13 +14,13 @@ import { disposeRig } from './parts';
 import { CUTOUT, PixelPipeline } from './pixel';
 import { Terrain, WATER_Y, groundHeight, type LightSource } from './terrain';
 
-const SAVE_KEY = 'gloomvale-idle.save.v3';
+const SAVE_KEY = 'gloomvale-idle.save.v4';
 
 function load(): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     const s = raw ? (JSON.parse(raw) as GameState) : null;
-    return s && s.version === 3 ? s : null;
+    return s && s.version === 4 ? s : null;
   } catch {
     return null;
   }
@@ -36,6 +36,8 @@ const newSeed = () => (Math.random() * 2 ** 31) | 0;
 
 let state = load() ?? createGame(newSeed());
 let speed = 1;
+// Biomes along the road follow the zones of the run
+setRoute(state.zoneX);
 
 // ------------------------------------------------------------------ renderer + scene
 
@@ -107,6 +109,8 @@ scene.add(hero.root);
 
 interface MobView {
   rig: Rig;
+  /** Seconds since the last boss slam landed (drives the smash follow-through). */
+  slam: number;
   phase: number;
   speed: number;
   facing: number;
@@ -133,6 +137,8 @@ const hud = new Hud(document.getElementById('ui')!, {
   zoom: (dir) => (zoomTarget = clampZoom(zoomTarget * (dir > 0 ? 1.3 : 1 / 1.3))),
   restart: () => {
     state = createGame(newSeed());
+    setRoute(state.zoneX);
+    terrain.refreshFrom(-1e12);
     save(state);
     resetView();
     hud.dirty();
@@ -177,10 +183,10 @@ function resetView(): void {
 function mobFor(e: Enemy): MobView {
   let m = mobs.get(e.id);
   if (!m) {
-    const rig = buildMonster(e.type, e.champion, e.id);
+    const rig = buildMonster(e.type, e.champion, e.id, e.boss?.zone);
     rig.root.rotation.order = 'YXZ';
     scene.add(rig.root);
-    m = { rig, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
+    m = { rig, slam: 9, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
     mobs.set(e.id, m);
   }
   return m;
@@ -241,6 +247,37 @@ function onEvents(events: GameEvent[]): void {
         shake = sp === 'meteor' ? 0.35 : 0.15;
         break;
       }
+      case 'boss': {
+        hud.banner(e.name, 'Der Boss erwartet dich', 'boss');
+        const en = state.enemies.find((x) => x.id === e.id);
+        if (en) fx.emerge(en.x, en.z, 24);
+        shake = 0.4;
+        break;
+      }
+      case 'bossSkill':
+        if (e.skill === 'slam') fx.telegraph(e.x, e.z, e.radius, e.delay / speed);
+        else if (e.skill === 'summon') {
+          fx.emerge(e.x, e.z, 16);
+          overlay.pop(e.x, groundHeight(e.x, e.z) + 3.6, e.z, 'Erhebt euch!', 'boss', 1.4);
+        }
+        break;
+      case 'slam': {
+        const m = mobs.get(e.id);
+        if (m) m.slam = 0;
+        terrain.addCrater({ x: e.x, z: e.z, r: e.radius * 0.55, depth: 0.45, kind: 'fire' });
+        fx.slam(e.x, e.z, e.radius);
+        shake = 0.45;
+        break;
+      }
+      case 'bossDown':
+        hud.banner(e.name, 'besiegt!', 'won');
+        fx.levelUp(view.x, view.z);
+        shake = 0.5;
+        break;
+      case 'zone':
+        setRoute(state.zoneX);
+        terrain.refreshFrom(state.zoneX[e.zone]);
+        break;
       case 'respawn':
         for (const m of mobs.values()) {
           fx.emerge(m.x, m.z, 5);
@@ -443,7 +480,7 @@ function turnTo(from: number, to: number, k: number): number {
   return from + d * Math.min(1, k);
 }
 
-let lastBiome = '';
+let lastZone = -1;
 let biomeCheck = 0;
 
 function render(dt: number, alpha: number, t: number): void {
@@ -506,15 +543,15 @@ function render(dt: number, alpha: number, t: number): void {
     if (e.dead > 0) continue;
     alive.add(e.id);
     const m = mobFor(e);
+    const b = e.boss;
     const p = prevPos.get(e.id) ?? [e.x, e.z];
     const mx = p[0] + (e.x - p[0]) * alpha;
     const mz = p[1] + (e.z - p[1]) * alpha;
     const d = Math.hypot(mx - m.x, mz - m.z);
     m.x = mx;
     m.z = mz;
-    const type = MONSTER_BY_ID[e.type];
-    m.speed += (Math.min(1, (dt > 0 ? d / dt : 0) / (type.moveSpeed * speed * 0.6)) - m.speed) * Math.min(1, dt * 8);
-    m.phase += d * (e.type === 'rat' ? 5 : e.type === 'wolf' ? 3 : 3.4);
+    m.speed += (Math.min(1, (dt > 0 ? d / dt : 0) / (Math.max(0.5, e.moveSpeed) * speed * 0.6)) - m.speed) * Math.min(1, dt * 8);
+    m.phase += (d * (e.type === 'rat' ? 5 : e.type === 'wolf' ? 3 : e.type === 'bog' ? 4 : 3.4)) / (b ? 1.9 : 1);
     m.facing = turnTo(m.facing, e.facing, dt * 10);
     const gy = groundHeight(mx, mz);
     const age = e.age + alpha * tick;
@@ -527,32 +564,52 @@ function render(dt: number, alpha: number, t: number): void {
     r.root.visible = age >= 0;
     r.root.position.set(mx, Math.max(gy, e.type === 'bat' ? WATER_Y : gy) - (1 - em) * r.height * 0.9, mz);
     r.root.rotation.y = m.facing;
-    if (e.type === 'rat' || e.type === 'wolf') {
-      const len = e.type === 'wolf' ? 0.5 : 0.3;
+    if (e.type === 'rat' || e.type === 'wolf' || e.type === 'bog') {
+      const len = (e.type === 'wolf' ? 0.5 : e.type === 'bog' ? 0.4 : 0.3) * (b ? 2 : 1);
       const slope = groundHeight(mx + Math.sin(m.facing) * len, mz + Math.cos(m.facing) * len) - groundHeight(mx - Math.sin(m.facing) * len, mz - Math.cos(m.facing) * len);
       r.root.rotation.x = -Math.atan2(slope, len * 2);
     }
     const period = 1 / (e.attackSpeed * (e.chill > 0 ? BALANCE.hero.chill.slow : 1));
     const map = attackPhase(e.attackTimer + alpha * tick, period, e.engaged);
+    // Boss specials: raise for the slam / crouch for the charge, then strike
+    m.slam += dt * speed;
+    let wind = map.wind;
+    let strike = map.strike;
+    const baseStyle = r.style;
+    if (b?.act === 'slam' || (b?.act === 'charge' && b.actT > 0)) {
+      const full = b.act === 'slam' ? BOSS.slam.delay : BOSS.charge.wind;
+      wind = 1 - Math.max(0, b.actT) / full;
+      strike = -1;
+      if (b.act === 'slam' && r.kind === 'skeleton') r.style = 'smash';
+    } else if (b?.act === 'charge') {
+      wind = -1;
+      strike = 0.25;
+      m.speed = 1;
+    } else if (m.slam < 0.45) {
+      wind = -1;
+      strike = m.slam / 0.45;
+      if (r.kind === 'skeleton') r.style = 'smash';
+    }
     animate(r, {
       t: t + e.id * 1.7,
       phase: m.phase,
       speed: m.speed,
-      wind: map.wind,
-      strike: map.strike,
+      wind,
+      strike,
       variant: 0,
       cast: -1,
       hurt: e.hurt < 0.2 ? 1 - e.hurt / 0.2 : 0,
       dead: 0,
       shield: r.layers.has('offhand'),
     });
-    flash(r, e.hurt < 0.1 ? 0.9 : 0);
+    r.style = baseStyle;
+    flash(r, e.hurt < 0.1 ? (b ? 0.5 : 0.9) : 0);
     if (!r.mat.userData.baseColor) r.mat.userData.baseColor = r.mat.color.clone();
     if (e.chill > 0) r.mat.color.set('#9fd4ff');
     else r.mat.color.copy(r.mat.userData.baseColor);
     // Life bar
     const bar = overlay.bar(e.id, e.champion);
-    const show = (e.life < e.maxLife || e.champion) && em >= 1;
+    const show = (e.life < e.maxLife || e.champion) && em >= 1 && !b;
     bar.style.display = show ? 'block' : 'none';
     if (show) {
       const sp = pipe.project(mx, gy + r.height + 0.25, mz);
@@ -578,10 +635,10 @@ function render(dt: number, alpha: number, t: number): void {
   biomeCheck -= dt;
   if (biomeCheck <= 0) {
     biomeCheck = 1;
-    const b = biomeAt(view.x, view.z);
-    if (b !== lastBiome) {
-      if (lastBiome) hud.biome(BIOME_NAMES[b]);
-      lastBiome = b;
+    const zi = zoneAt(view.x);
+    if (zi !== lastZone) {
+      if (lastZone >= 0 && zi > lastZone) hud.banner(BIOME_NAMES[routeBiome(zi)], 'Neues Gebiet', 'zone');
+      lastZone = zi;
     }
   }
 }
@@ -680,6 +737,8 @@ document.addEventListener('visibilitychange', () => {
   info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, chunks: terrain.chunks.size, programs: renderer.info.programs?.length }),
   fastForward: (sec: number) => {
     simulate(state, sec);
+    setRoute(state.zoneX);
+    terrain.refreshFrom(-1e12);
     terrain.update(state.hero.x, state.hero.z, Math.max(22, zoomNow * 2), 99);
     resetView();
   },
