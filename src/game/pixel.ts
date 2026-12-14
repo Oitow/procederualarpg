@@ -3,6 +3,9 @@
 // depth outlines, normal-crease highlights, ordered dither + colour quantisation.
 // The orthographic camera is snapped to the texel grid; the sub-texel remainder is applied
 // as a screen offset, so scrolling stays smooth without the pixel shimmer.
+// Zoom changes the world units per art pixel (viewSize), never the art pixel size.
+// Objects on layer 2 ("cutout") fade with a dither pattern where they hide the hero; they get
+// their own normal pass with the same discard so the outline/crease pass stays consistent.
 
 import * as THREE from 'three';
 
@@ -90,11 +93,15 @@ export class PixelPipeline {
   private quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private mat: THREE.ShaderMaterial;
   private normalMat = new THREE.MeshNormalMaterial({ flatShading: true });
+  private cutoutNormalMat = cutout(new THREE.MeshNormalMaterial({ flatShading: true }));
   private lowW = 1;
   private lowH = 1;
   private block = 1;
   private devW = 1;
   private devH = 1;
+  private dpr = 1;
+  private cssH = 1;
+  private pv = new THREE.Vector3();
 
   constructor(private renderer: THREE.WebGLRenderer, private camera: THREE.OrthographicCamera) {
     const opts = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, type: THREE.HalfFloatType };
@@ -125,6 +132,8 @@ export class PixelPipeline {
 
   setSize(cssW: number, cssH: number): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    this.dpr = dpr;
+    this.cssH = cssH;
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(cssW, cssH, false);
     this.devW = Math.round(cssW * dpr);
@@ -161,10 +170,21 @@ export class PixelPipeline {
     cam.updateProjectionMatrix();
   }
 
-  setMode(enabled: boolean, pixelSize: number, cssW: number, cssH: number): void {
-    this.enabled = enabled;
-    this.pixelSize = pixelSize;
-    this.setSize(cssW, cssH);
+  /** World point → CSS pixel position on the canvas (matches the low-res offset of the shader). */
+  project(x: number, y: number, z: number): { x: number; y: number } {
+    const v = this.pv.set(x, y, z).project(this.camera);
+    if (!this.enabled) return { x: (v.x * 0.5 + 0.5) * (this.devW / this.dpr), y: (-v.y * 0.5 + 0.5) * this.cssH };
+    const o = this.mat.uniforms.offset.value as THREE.Vector2;
+    const lx = (v.x * 0.5 + 0.5) * this.lowW - 1 - o.x;
+    const ly = (v.y * 0.5 + 0.5) * this.lowH - 1 - o.y;
+    return { x: (lx * this.block) / this.dpr, y: this.cssH - (ly * this.block) / this.dpr };
+  }
+
+  /** Change the zoom (world units across the shorter screen side). Cheap: no target resize. */
+  setViewSize(v: number): void {
+    if (Math.abs(v - this.viewSize) < 1e-6) return;
+    this.viewSize = v;
+    this.updateFrustum();
   }
 
   /**
@@ -202,7 +222,6 @@ export class PixelPipeline {
     renderer.render(scene, camera);
 
     // Normals: opaque geometry only (layer 0), no shadow re-render
-    camera.layers.set(0);
     const bg = scene.background;
     const fog = scene.fog;
     scene.background = null;
@@ -211,7 +230,15 @@ export class PixelPipeline {
     renderer.setClearColor(0x8080ff, 1);
     renderer.setRenderTarget(this.normal);
     renderer.clear();
+    camera.layers.set(0);
     renderer.render(scene, camera);
+    // Cutout objects (layer 2 only) with the dithered discard
+    camera.layers.set(2);
+    scene.overrideMaterial = this.cutoutNormalMat;
+    const ac = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.render(scene, camera);
+    renderer.autoClear = ac;
     scene.overrideMaterial = null;
     scene.background = bg;
     scene.fog = fog;
@@ -220,4 +247,46 @@ export class PixelPipeline {
     renderer.setRenderTarget(null);
     renderer.render(this.quadScene, this.quadCam);
   }
+}
+
+/** Shared uniforms of the occluder cutout (updated by the game every frame). */
+export const CUTOUT = {
+  uHero: { value: new THREE.Vector3() },
+  uCamDir: { value: new THREE.Vector3(0, 1, 0) },
+  uCutR: { value: 1.9 },
+};
+
+/** Inject the dithered "see-through near the hero" discard into a material. */
+export function cutout<T extends THREE.Material>(mat: T): T {
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, CUTOUT);
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'varying vec3 vCutWorld;\nvoid main() {')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        'void main() {',
+        `varying vec3 vCutWorld;
+uniform vec3 uHero; uniform vec3 uCamDir; uniform float uCutR;
+float cutBayer(vec2 p) {
+  vec2 c = mod(floor(p), 4.0);
+  int i = int(c.x) + int(c.y) * 4;
+  float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
+  for (int k = 0; k < 16; k++) if (k == i) return (m[k] + 0.5) / 16.0;
+  return 0.0;
+}
+void main() {
+  {
+    vec3 dd = vCutWorld - uHero;
+    float along = dot(dd, uCamDir);
+    float pr = length(dd - along * uCamDir);
+    if (along > 0.3 && vCutWorld.y > uHero.y - 0.6) {
+      float k = 1.0 - smoothstep(uCutR * 0.55, uCutR, pr);
+      if (k * 0.85 > cutBayer(gl_FragCoord.xy)) discard;
+    }
+  }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'cutout';
+  return mat;
 }

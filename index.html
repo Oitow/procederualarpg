@@ -5,12 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Gloomvale</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;700&family=Cinzel:wght@600&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/src/style.css" />
+    <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/game/style.css" />
   </head>
   <body>
-    <canvas id="scene" aria-label="Kampfszene"></canvas>
-    <main id="panel"></main>
-    <script type="module" src="/src/main.ts"></script>
+    <canvas id="view" aria-label="Spielwelt"></canvas>
+    <div id="fx"></div>
+    <div id="ui"></div>
+    <script type="module" src="/src/game/main.ts"></script>
   </body>
 </html>

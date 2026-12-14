@@ -1,0 +1,579 @@
+// Gloomvale – the game: deterministic sim (fixed ticks) rendered as isometric 3D pixel art.
+// The view interpolates between the last two sim states and reacts to sim events.
+
+import * as THREE from 'three';
+import { BALANCE, MONSTER_BY_ID, SPELLS } from '../sim/data';
+import { createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
+import { BIOME_NAMES, biomeAt } from '../sim/world';
+import { Fx } from './fx';
+import { RARITY_COLORS } from './gear';
+import { Hud, Overlay } from './hud';
+import { animate, buildHero, buildMonster, dressHero, flash, type Pose, type Rig } from './models';
+import { disposeRig } from './parts';
+import { CUTOUT, PixelPipeline } from './pixel';
+import { Terrain, WATER_Y, groundHeight, type LightSource } from './terrain';
+
+const SAVE_KEY = 'gloomvale-idle.save.v2';
+
+function load(): GameState | null {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    const s = raw ? (JSON.parse(raw) as GameState) : null;
+    return s && s.version === 2 ? s : null;
+  } catch {
+    return null;
+  }
+}
+function save(s: GameState): void {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable (sandbox) – play without saving */
+  }
+}
+const newSeed = () => (Math.random() * 2 ** 31) | 0;
+
+let state = load() ?? createGame(newSeed());
+let speed = 1;
+
+// ------------------------------------------------------------------ renderer + scene
+
+const canvas = document.getElementById('view') as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.info.autoReset = false;
+
+const scene = new THREE.Scene();
+const SKY = new THREE.Color('#070a0f');
+scene.background = SKY;
+scene.fog = new THREE.Fog(SKY, 30, 60);
+
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 120);
+const CAM_DIR = new THREE.Vector3(Math.sin(Math.PI / 4), 0.82, Math.cos(Math.PI / 4)).normalize();
+const CAM_DIST = 40;
+const pipe = new PixelPipeline(renderer, camera);
+
+scene.add(new THREE.HemisphereLight('#6680b4', '#1c2614', 2.0));
+const moon = new THREE.DirectionalLight('#aec2ea', 2.5);
+moon.castShadow = true;
+moon.shadow.mapSize.set(1024, 1024);
+moon.shadow.bias = -0.002;
+scene.add(moon, moon.target);
+
+const lantern = new THREE.PointLight('#ffa255', 7, 8, 1.4);
+scene.add(lantern);
+// A few pooled lights for braziers/lanterns near the hero (fixed count: no shader recompiles)
+const worldLights = [0, 1, 2].map(() => {
+  const l = new THREE.PointLight('#ff8a3a', 0, 10, 1.6);
+  scene.add(l);
+  return l;
+});
+
+const terrain = new Terrain(scene);
+const fx = new Fx(scene);
+
+// Flames / glows of light sources: one instanced mesh, unlit, no outlines
+const FLAMES = 64;
+const flames = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), FLAMES);
+flames.layers.set(1);
+flames.frustumCulled = false;
+flames.setColorAt(0, new THREE.Color());
+scene.add(flames);
+
+// Fireflies wrap around the camera target
+const FIREFLIES = 50;
+const ffBase = Array.from({ length: FIREFLIES }, () => [Math.random() * 28, 0.4 + Math.random() * 1.8, Math.random() * 28, Math.random() * 6]);
+const ffGeo = new THREE.BufferGeometry();
+ffGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(FIREFLIES * 3), 3));
+const fireflies = new THREE.Points(ffGeo, new THREE.PointsMaterial({ color: '#d8f58a', size: 2, sizeAttenuation: false, depthWrite: false }));
+fireflies.layers.set(1);
+fireflies.frustumCulled = false;
+scene.add(fireflies);
+
+// ------------------------------------------------------------------ actors
+
+let hero = buildHero(state.hero.equipment);
+scene.add(hero.root);
+
+interface MobView {
+  rig: Rig;
+  phase: number;
+  speed: number;
+  facing: number;
+  x: number;
+  z: number;
+  emerged: boolean;
+}
+const mobs = new Map<number, MobView>();
+const prevPos = new Map<number, [number, number]>();
+let prevHero: [number, number] = [state.hero.x, state.hero.z];
+
+const view = {
+  x: state.hero.x,
+  z: state.hero.z,
+  facing: state.hero.facing,
+  phase: 0,
+  speed: 0,
+  swings: 0,
+};
+
+const overlay = new Overlay(document.getElementById('fx')!);
+const hud = new Hud(document.getElementById('ui')!, {
+  setSpeed: (x) => (speed = x),
+  zoom: (dir) => (zoomTarget = clampZoom(zoomTarget * (dir > 0 ? 1.3 : 1 / 1.3))),
+  restart: () => {
+    state = createGame(newSeed());
+    save(state);
+    resetView();
+  },
+});
+
+function resetView(): void {
+  for (const m of mobs.values()) disposeRig(m.rig);
+  mobs.clear();
+  overlay.clear();
+  disposeRig(hero);
+  hero = buildHero(state.hero.equipment);
+  scene.add(hero.root);
+  view.x = state.hero.x;
+  view.z = state.hero.z;
+  prevHero = [view.x, view.z];
+  camTarget.set(view.x, groundHeight(view.x, view.z) + 0.8, view.z);
+}
+
+function mobFor(e: Enemy): MobView {
+  let m = mobs.get(e.id);
+  if (!m) {
+    const rig = buildMonster(e.type, e.champion, e.id);
+    rig.root.rotation.order = 'YXZ';
+    scene.add(rig.root);
+    m = { rig, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
+    mobs.set(e.id, m);
+  }
+  return m;
+}
+
+// ------------------------------------------------------------------ events → visuals
+
+let shake = 0;
+function onEvents(events: GameEvent[]): void {
+  const h = state.hero;
+  for (const e of events) {
+    switch (e.kind) {
+      case 'hit': {
+        if (e.target === 'hero') {
+          overlay.pop(view.x, groundHeight(view.x, view.z) + 2.1, view.z, `-${e.amount}`, 'hurt');
+        } else {
+          const m = mobs.get(e.target);
+          const en = state.enemies.find((x) => x.id === e.target);
+          const x = en?.x ?? m?.x ?? h.x;
+          const z = en?.z ?? m?.z ?? h.z;
+          const top = groundHeight(x, z) + (m?.rig.height ?? 1.5) + 0.2;
+          overlay.pop(x, top, z, e.crit ? `${e.amount}!` : `${e.amount}`, e.spell ? `spell ${e.spell}` : e.crit ? 'crit' : 'hit');
+          if (!e.spell) {
+            view.swings++;
+            fx.swoosh(view.x, groundHeight(view.x, view.z), view.z, h.facing, hero.style, view.swings);
+          }
+        }
+        break;
+      }
+      case 'kill': {
+        const m = mobs.get(e.id);
+        if (m) {
+          const gy = groundHeight(m.x, m.z);
+          fx.shatter(m.x, gy, m.z, m.rig.height, m.rig.colors, view.x, view.z, m.rig.root.scale.x > 1.1);
+          if (e.gold) {
+            fx.coins(m.x, gy, m.z, Math.min(8, 1 + Math.floor(e.gold / 6)));
+            overlay.pop(m.x, gy + m.rig.height + 0.5, m.z, `+${e.gold}`, 'gold');
+          }
+          disposeRig(m.rig);
+          mobs.delete(e.id);
+        }
+        break;
+      }
+      case 'loot':
+        fx.loot(e.x, e.z, RARITY_COLORS[e.item.rarity], e.item.rarity);
+        if (e.equipped) dressHero(hero, e.item.slot, h.equipment);
+        break;
+      case 'levelup':
+        fx.levelUp(view.x, view.z);
+        overlay.pop(view.x, groundHeight(view.x, view.z) + 2.5, view.z, `Stufe ${e.level}`, 'level', 1.6);
+        break;
+      case 'cast':
+        if (e.spell === 'meteor') fx.meteor(e.x, e.z, SPELLS.meteor.delay / speed);
+        break;
+      case 'impact': {
+        const sp = e.spell;
+        terrain.addCrater({ x: e.x, z: e.z, r: sp === 'meteor' ? e.radius * 0.8 : e.radius * 0.55, depth: sp === 'meteor' ? 0.75 : 0.16, kind: sp === 'meteor' ? 'fire' : 'frost' });
+        fx.impact(sp, e.x, e.z, e.radius);
+        shake = sp === 'meteor' ? 0.35 : 0.15;
+        break;
+      }
+      case 'respawn':
+        for (const m of mobs.values()) {
+          fx.emerge(m.x, m.z, 5);
+          disposeRig(m.rig);
+        }
+        mobs.clear();
+        fx.levelUp(view.x, view.z);
+        break;
+      default:
+        break;
+    }
+  }
+  hud.onEvents(state, events);
+}
+
+// ------------------------------------------------------------------ camera + zoom input
+
+const ZMIN = 5;
+const ZMAX = 18;
+const clampZoom = (z: number) => Math.min(ZMAX, Math.max(ZMIN, z));
+let zoomTarget = 7;
+let zoomNow = zoomTarget;
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomTarget = clampZoom(zoomTarget * Math.exp(e.deltaY * 0.0015));
+}, { passive: false });
+const touches = new Map<number, [number, number]>();
+let pinch0 = 0;
+let zoom0 = zoomTarget;
+const pinchDist = () => {
+  const [a, b] = [...touches.values()];
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+};
+canvas.addEventListener('pointerdown', (e) => {
+  touches.set(e.pointerId, [e.clientX, e.clientY]);
+  if (touches.size === 2) {
+    pinch0 = pinchDist();
+    zoom0 = zoomTarget;
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, [e.clientX, e.clientY]);
+  if (touches.size === 2 && pinch0 > 0) zoomTarget = clampZoom((zoom0 * pinch0) / Math.max(1, pinchDist()));
+});
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) {
+  canvas.addEventListener(ev, (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch0 = 0;
+  });
+}
+
+const camTarget = new THREE.Vector3(state.hero.x, 0.8, state.hero.z);
+const lookAhead = new THREE.Vector3();
+let shadowSpan = 0;
+
+function updateCamera(dt: number, hy: number): void {
+  zoomNow += (zoomTarget - zoomNow) * (1 - Math.exp(-dt * 10));
+  pipe.setViewSize(zoomNow);
+  const fwd = view.speed * 1.3;
+  lookAhead.set(view.x + Math.sin(view.facing) * fwd, hy + 0.8, view.z + Math.cos(view.facing) * fwd);
+  camTarget.lerp(lookAhead, 1 - Math.exp(-dt * 3.2));
+  const t = camTarget.clone();
+  if (shake > 0) {
+    shake = Math.max(0, shake - dt);
+    t.x += (Math.random() - 0.5) * shake * 0.6;
+    t.z += (Math.random() - 0.5) * shake * 0.6;
+  }
+  pipe.follow(t, CAM_DIR, CAM_DIST);
+  CUTOUT.uCamDir.value.copy(CAM_DIR);
+
+  // Shadow frustum follows the zoom
+  const span = Math.round(zoomNow * 1.7 + 4);
+  if (span !== shadowSpan) {
+    shadowSpan = span;
+    Object.assign(moon.shadow.camera, { left: -span, right: span, top: span, bottom: -span, near: 1, far: 80 });
+    moon.shadow.camera.updateProjectionMatrix();
+  }
+  const sx = Math.round(camTarget.x);
+  const sz = Math.round(camTarget.z);
+  moon.position.set(sx - 14, 28, sz + 6);
+  moon.target.position.set(sx, 0, sz);
+  const fog = scene.fog as THREE.Fog;
+  fog.near = CAM_DIST - 6 + zoomNow * 0.6;
+  fog.far = CAM_DIST + 14 + zoomNow * 1.6;
+}
+
+// ------------------------------------------------------------------ per-frame world
+
+const tmpM = new THREE.Matrix4();
+const tmpQ = new THREE.Quaternion();
+const tmpV = new THREE.Vector3();
+const tmpS = new THREE.Vector3();
+const tmpC = new THREE.Color();
+
+function updateLights(t: number): void {
+  const near = terrain.lightsNear(camTarget.x, camTarget.z, 16);
+  worldLights.forEach((l, i) => {
+    const s = near[i];
+    if (!s || Math.hypot(s.x - camTarget.x, s.z - camTarget.z) > 22) {
+      l.intensity = 0;
+      return;
+    }
+    const f = 0.85 + 0.15 * Math.sin(t * 13 + i * 3) * Math.sin(t * 5.3 + i);
+    l.color.set(s.color);
+    l.position.set(s.x, s.y + 0.4, s.z);
+    l.intensity = (s.kind === 'brazier' ? 10 : s.kind === 'wisp' ? 6 : 7) * f;
+  });
+  let n = 0;
+  const put = (s: LightSource, x: number, y: number, z: number, size: number, color: string) => {
+    if (n >= FLAMES) return;
+    tmpM.compose(tmpV.set(x, y, z), tmpQ.identity(), tmpS.set(size, size * 1.3, size));
+    flames.setMatrixAt(n, tmpM);
+    flames.setColorAt(n, tmpC.set(color));
+    n++;
+    void s;
+  };
+  for (const [i, s] of near.entries()) {
+    if (s.kind === 'brazier') {
+      for (let k = 0; k < 4; k++) {
+        const u = (t * 1.5 + k * 0.25) % 1;
+        put(s, s.x + Math.sin(t * 9 + k * 2) * 0.08, s.y + u * 0.4, s.z + Math.cos(t * 7 + k) * 0.06, 0.16 * (1 - u * 0.7), k < 2 ? '#ffcf6a' : '#ff7a2a');
+      }
+    } else if (s.kind === 'lantern') {
+      put(s, s.x, s.y, s.z, 0.13 + Math.sin(t * 11 + i) * 0.01, '#ffcf8a');
+    } else {
+      put(s, s.x + Math.sin(t * 0.7 + i) * 0.4, s.y + Math.sin(t * 1.3 + i) * 0.25, s.z + Math.cos(t * 0.6 + i) * 0.4, 0.14, '#9affd8');
+    }
+  }
+  flames.count = n;
+  flames.instanceMatrix.needsUpdate = true;
+  if (flames.instanceColor) flames.instanceColor.needsUpdate = true;
+
+  // Fireflies
+  const fp = ffGeo.attributes.position as THREE.BufferAttribute;
+  const W = 28;
+  for (let i = 0; i < FIREFLIES; i++) {
+    const [bx, by, bz, ph] = ffBase[i];
+    const wx = camTarget.x - W / 2 + (((bx - camTarget.x) % W) + W) % W + Math.sin(t * 0.7 + ph) * 0.6;
+    const wz = camTarget.z - W / 2 + (((bz - camTarget.z) % W) + W) % W + Math.cos(t * 0.5 + ph) * 0.6;
+    fp.setXYZ(i, wx, Math.max(groundHeight(wx, wz), WATER_Y) + by + Math.sin(t * 1.3 + ph) * 0.2, wz);
+  }
+  fp.needsUpdate = true;
+}
+
+function attackPhase(timer: number, period: number, engaged: boolean): { wind: number; strike: number } {
+  if (!engaged) return { wind: -1, strike: timer < 0.3 ? timer / 0.3 : -1 };
+  const W = Math.min(0.32, period * 0.45);
+  const F = Math.min(0.3, period * 0.45);
+  if (timer < F) return { wind: -1, strike: timer / F };
+  const until = period - timer;
+  if (until < W) return { wind: 1 - Math.max(0, until) / W, strike: -1 };
+  return { wind: -1, strike: -1 };
+}
+
+function turnTo(from: number, to: number, k: number): number {
+  let d = to - from;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return from + d * Math.min(1, k);
+}
+
+let lastBiome = '';
+let biomeCheck = 0;
+
+function render(dt: number, alpha: number, t: number): void {
+  const s = state;
+  const h = s.hero;
+  const stats = heroStats(h.level, h.equipment);
+  const tick = BALANCE.tick;
+
+  // Hero
+  const nx = prevHero[0] + (h.x - prevHero[0]) * alpha;
+  const nz = prevHero[1] + (h.z - prevHero[1]) * alpha;
+  const moved = Math.hypot(nx - view.x, nz - view.z);
+  view.x = nx;
+  view.z = nz;
+  const v = dt > 0 ? moved / dt : 0;
+  view.speed += (Math.min(1, v / (BALANCE.hero.moveSpeed * speed * 0.8)) - view.speed) * Math.min(1, dt * 10);
+  view.phase += moved * 3.3;
+  view.facing = turnTo(view.facing, h.facing, dt * 12);
+  const hy = groundHeight(view.x, view.z);
+  hero.root.position.set(view.x, hy, view.z);
+  hero.root.rotation.y = view.facing;
+  const fwdX = Math.sin(view.facing);
+  const fwdZ = Math.cos(view.facing);
+  const feet: [number, number] = [0, 0];
+  for (let i = 0; i < 2; i++) {
+    const side = i === 0 ? -0.12 : 0.12;
+    const swing = (i === 0 ? -1 : 1) * Math.sin(view.phase) * 0.25 * view.speed;
+    const fx_ = view.x + fwdZ * side + fwdX * swing;
+    const fz_ = view.z - fwdX * side + fwdZ * swing;
+    feet[i] = Math.max(-0.3, Math.min(0.3, groundHeight(fx_, fz_) - hy));
+  }
+  const ht = h.attackTimer + alpha * tick;
+  const ap = attackPhase(ht, 1 / stats.attackSpeed, h.engaged && h.respawn <= 0);
+  const castT = h.castTimer + alpha * tick;
+  const pose: Pose = {
+    t,
+    phase: view.phase,
+    speed: view.speed,
+    wind: ap.wind,
+    strike: ap.strike,
+    variant: ap.wind >= 0 ? view.swings + 1 : view.swings,
+    cast: castT < 0.6 ? castT / 0.6 : -1,
+    hurt: h.hurt < 0.25 ? 1 - h.hurt / 0.25 : 0,
+    dead: h.respawn > 0 ? 1 - h.respawn / BALANCE.hero.respawnTime : 0,
+    feet,
+    shield: !!h.equipment.offhand && h.equipment.weapon?.base !== 'staff',
+  };
+  animate(hero, pose);
+  flash(hero, h.hurt < 0.1 ? 0.5 : 0);
+  lantern.position.set(view.x, hy + 1.2, view.z);
+  lantern.intensity = 7 * (0.9 + 0.1 * Math.sin(t * 11) * Math.sin(t * 4.3));
+  CUTOUT.uHero.value.set(view.x, hy + 0.9, view.z);
+
+  // Monsters
+  const alive = new Set<number>();
+  for (const e of s.enemies) {
+    if (e.dead > 0) continue;
+    alive.add(e.id);
+    const m = mobFor(e);
+    const p = prevPos.get(e.id) ?? [e.x, e.z];
+    const mx = p[0] + (e.x - p[0]) * alpha;
+    const mz = p[1] + (e.z - p[1]) * alpha;
+    const d = Math.hypot(mx - m.x, mz - m.z);
+    m.x = mx;
+    m.z = mz;
+    const type = MONSTER_BY_ID[e.type];
+    m.speed += (Math.min(1, (dt > 0 ? d / dt : 0) / (type.moveSpeed * speed * 0.6)) - m.speed) * Math.min(1, dt * 8);
+    m.phase += d * (e.type === 'rat' ? 5 : e.type === 'wolf' ? 3 : 3.4);
+    m.facing = turnTo(m.facing, e.facing, dt * 10);
+    const gy = groundHeight(mx, mz);
+    const age = e.age + alpha * tick;
+    const em = Math.min(1, Math.max(0, age / BALANCE.monster.emerge));
+    if (!m.emerged && age >= 0) {
+      m.emerged = true;
+      fx.emerge(mx, mz, e.champion ? 14 : 8);
+    }
+    const r = m.rig;
+    r.root.visible = age >= 0;
+    r.root.position.set(mx, Math.max(gy, e.type === 'bat' ? WATER_Y : gy) - (1 - em) * r.height * 0.9, mz);
+    r.root.rotation.y = m.facing;
+    if (e.type === 'rat' || e.type === 'wolf') {
+      const len = e.type === 'wolf' ? 0.5 : 0.3;
+      const slope = groundHeight(mx + Math.sin(m.facing) * len, mz + Math.cos(m.facing) * len) - groundHeight(mx - Math.sin(m.facing) * len, mz - Math.cos(m.facing) * len);
+      r.root.rotation.x = -Math.atan2(slope, len * 2);
+    }
+    const period = 1 / (e.attackSpeed * (e.chill > 0 ? BALANCE.hero.chill.slow : 1));
+    const map = attackPhase(e.attackTimer + alpha * tick, period, e.engaged);
+    animate(r, {
+      t: t + e.id * 1.7,
+      phase: m.phase,
+      speed: m.speed,
+      wind: map.wind,
+      strike: map.strike,
+      variant: 0,
+      cast: -1,
+      hurt: e.hurt < 0.2 ? 1 - e.hurt / 0.2 : 0,
+      dead: 0,
+      shield: r.layers.has('offhand'),
+    });
+    flash(r, e.hurt < 0.1 ? 0.9 : 0);
+    if (!r.mat.userData.baseColor) r.mat.userData.baseColor = r.mat.color.clone();
+    if (e.chill > 0) r.mat.color.set('#9fd4ff');
+    else r.mat.color.copy(r.mat.userData.baseColor);
+    // Life bar
+    const bar = overlay.bar(e.id, e.champion);
+    const show = (e.life < e.maxLife || e.champion) && em >= 1;
+    bar.style.display = show ? 'block' : 'none';
+    if (show) {
+      const sp = pipe.project(mx, gy + r.height + 0.25, mz);
+      bar.style.transform = `translate(${Math.round(sp.x)}px, ${Math.round(sp.y)}px)`;
+      (bar.firstChild as HTMLElement).style.width = `${(e.life / e.maxLife) * 100}%`;
+    }
+  }
+  for (const [id, m] of mobs) {
+    if (!alive.has(id)) {
+      disposeRig(m.rig);
+      mobs.delete(id);
+    }
+  }
+  overlay.prune(alive);
+
+  // World streaming, lights, particles, camera
+  terrain.update(view.x, view.z, Math.max(22, zoomNow * 2), 1);
+  updateCamera(dt, hy);
+  updateLights(t);
+  fx.update(dt, view.x, hy, view.z);
+  overlay.update(dt, (x, y, z) => pipe.project(x, y, z));
+
+  biomeCheck -= dt;
+  if (biomeCheck <= 0) {
+    biomeCheck = 1;
+    const b = biomeAt(view.x, view.z);
+    if (b !== lastBiome) {
+      if (lastBiome) hud.biome(BIOME_NAMES[b]);
+      lastBiome = b;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ loop
+
+function resize(): void {
+  pipe.setSize(canvas.clientWidth, canvas.clientHeight);
+}
+new ResizeObserver(resize).observe(canvas);
+resize();
+if (Math.min(canvas.clientWidth, canvas.clientHeight) > 600) zoomTarget = zoomNow = 11;
+terrain.update(state.hero.x, state.hero.z, Math.max(22, zoomNow * 2), 99);
+resetView();
+
+let acc = 0;
+let last = performance.now();
+let lastSave = last;
+let time = 0;
+
+function frame(now: number): void {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  time += dt;
+  acc += dt * speed;
+  let steps = 0;
+  while (acc >= BALANCE.tick && steps < 40) {
+    prevHero = [state.hero.x, state.hero.z];
+    prevPos.clear();
+    for (const e of state.enemies) prevPos.set(e.id, [e.x, e.z]);
+    const events = step(state);
+    if (events.length) onEvents(events);
+    acc -= BALANCE.tick;
+    steps++;
+  }
+  if (steps >= 40) acc = 0;
+  render(dt, Math.min(1, acc / BALANCE.tick), time);
+  hud.update(state);
+  renderer.shadowMap.needsUpdate = true;
+  renderer.info.reset();
+  pipe.render(scene);
+  if (now - lastSave > 5000) {
+    lastSave = now;
+    save(state);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) save(state);
+});
+
+// Hook for automated checks
+(window as unknown as { game: unknown }).game = {
+  get state() {
+    return state;
+  },
+  setSpeed: (x: number) => (speed = x),
+  zoom: (z: number) => (zoomTarget = zoomNow = clampZoom(z)),
+  info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, chunks: terrain.chunks.size, programs: renderer.info.programs?.length }),
+  fastForward: (sec: number) => {
+    simulate(state, sec);
+    terrain.update(state.hero.x, state.hero.z, Math.max(22, zoomNow * 2), 99);
+    resetView();
+  },
+};

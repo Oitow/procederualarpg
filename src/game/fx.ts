@@ -1,0 +1,306 @@
+// Particles and spell visuals. All cubes go through two instanced meshes (lit solids that bounce
+// on the terrain, and unlit glowing bits that skip the outline pass), so effects cost two draw calls.
+
+import * as THREE from 'three';
+import { groundHeight } from './terrain';
+
+const MAX = 900;
+
+interface P {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  rx: number; ry: number; rz: number;
+  sx: number; sy: number; sz: number;
+  spin: number;
+  age: number;
+  life: number;
+  /** 0 bounce, 1 coin (homes to hero), 2 float (no gravity), 3 static (beam/shard), 4 loot (homes, bigger) */
+  mode: number;
+  grav: number;
+  color: THREE.Color;
+}
+
+class Pool {
+  mesh: THREE.InstancedMesh;
+  ps: P[] = [];
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private e = new THREE.Euler();
+  private v = new THREE.Vector3();
+  private s = new THREE.Vector3();
+  constructor(mat: THREE.Material, glow: boolean) {
+    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, MAX);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.setColorAt(0, new THREE.Color());
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    if (glow) this.mesh.layers.set(1);
+    else this.mesh.castShadow = true;
+  }
+  add(p: Partial<Omit<P, 'color'>> & { x: number; y: number; z: number; color: THREE.Color | string }): void {
+    if (this.ps.length >= MAX) this.ps.shift();
+    this.ps.push({
+      vx: 0, vy: 0, vz: 0, rx: Math.random() * 6, ry: Math.random() * 6, rz: 0, sx: 0.1, sy: 0.1, sz: 0.1,
+      spin: 6, age: 0, life: 1.5, mode: 0, grav: 14,
+      ...p,
+      color: p.color instanceof THREE.Color ? p.color : new THREE.Color(p.color),
+    });
+  }
+  update(dt: number, hx: number, hy: number, hz: number): void {
+    let n = 0;
+    for (let i = this.ps.length - 1; i >= 0; i--) {
+      const p = this.ps[i];
+      p.age += dt;
+      if (p.age > p.life) {
+        this.ps.splice(i, 1);
+        continue;
+      }
+      if (p.mode === 0 || p.mode === 1 || p.mode === 4) {
+        const homing = (p.mode === 1 && p.age > 0.8) || (p.mode === 4 && p.age > 1.3);
+        if (homing) {
+          const k = Math.min(1, dt * (p.mode === 4 ? 4 : 7));
+          p.x += (hx - p.x) * k;
+          p.y += (hy + 1 - p.y) * k;
+          p.z += (hz - p.z) * k;
+          if (Math.hypot(hx - p.x, hz - p.z) < 0.3) p.life = Math.min(p.life, p.age + 0.05);
+        } else {
+          p.vy -= p.grav * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.z += p.vz * dt;
+          const gy = groundHeight(p.x, p.z) + p.sy * 0.5;
+          if (p.y < gy) {
+            p.y = gy;
+            p.vy *= -0.32;
+            p.vx *= 0.55;
+            p.vz *= 0.55;
+            p.spin *= 0.5;
+          }
+        }
+      } else if (p.mode === 2) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.vx *= 0.97;
+        p.vz *= 0.97;
+      }
+      p.rx += p.spin * dt;
+      p.ry += p.spin * 0.7 * dt;
+      const fade = p.age > p.life - 0.4 ? Math.max(0.01, (p.life - p.age) / 0.4) : 1;
+      this.e.set(p.rx, p.ry, p.rz);
+      this.q.setFromEuler(this.e);
+      this.m.compose(this.v.set(p.x, p.y, p.z), this.q, this.s.set(p.sx * fade, p.sy * (p.mode === 3 ? 1 : fade), p.sz * fade));
+      this.mesh.setMatrixAt(n, this.m);
+      this.mesh.setColorAt(n, p.color);
+      n++;
+    }
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
+interface Meteor {
+  mesh: THREE.Mesh;
+  x: number;
+  z: number;
+  t: number;
+  dur: number;
+}
+interface Ring {
+  mesh: THREE.Mesh;
+  age: number;
+  life: number;
+  r: number;
+}
+
+export class Fx {
+  solid = new Pool(new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }), false);
+  glow = new Pool(new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), true);
+  private meteors: Meteor[] = [];
+  private rings: Ring[] = [];
+  private rockGeo = new THREE.IcosahedronGeometry(0.45, 0);
+  private rockMat = new THREE.MeshStandardMaterial({ color: '#3a1a10', emissive: '#ff5a1a', emissiveIntensity: 1.6, flatShading: true });
+  private ringGeo = new THREE.RingGeometry(0.85, 1, 24);
+  flashLight = new THREE.PointLight('#ffb060', 0, 14, 1.4);
+  private flashT = 9;
+  private flashPeak = 0;
+
+  // Weapon swoosh
+  slashMat = new THREE.MeshBasicMaterial({ color: '#f4efe0', transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+  slash = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.35, 12, 1, -1.1, 2.2), this.slashMat);
+  slashPivot = new THREE.Group();
+
+  constructor(private scene: THREE.Scene) {
+    scene.add(this.solid.mesh, this.glow.mesh, this.flashLight);
+    this.slash.rotation.x = -Math.PI / 2;
+    this.slash.layers.set(1);
+    this.slashPivot.add(this.slash);
+    scene.add(this.slashPivot);
+  }
+
+  shatter(x: number, y: number, z: number, h: number, colors: string[], fromX: number, fromZ: number, champion: boolean): void {
+    const n = champion ? 30 : 18;
+    let dx = x - fromX;
+    let dz = z - fromZ;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len;
+    dz /= len;
+    for (let i = 0; i < n; i++) {
+      const s = rnd(0.07, 0.17) * (champion ? 1.3 : 1);
+      const k = rnd(1.5, 3.5);
+      this.solid.add({
+        x: x + rnd(-0.2, 0.2), y: y + rnd(0.1, h * 0.8), z: z + rnd(-0.2, 0.2),
+        vx: dx * k + rnd(-1, 1), vy: rnd(2, 5), vz: dz * k + rnd(-1, 1),
+        sx: s, sy: s, sz: s, life: rnd(1.6, 2.6), spin: rnd(4, 12),
+        color: colors[i % colors.length],
+      });
+    }
+  }
+
+  coins(x: number, y: number, z: number, n: number): void {
+    for (let i = 0; i < n; i++) {
+      this.solid.add({ x, y: y + 0.6, z, vx: rnd(-1.3, 1.3), vy: rnd(3, 5), vz: rnd(-1.3, 1.3), sx: 0.14, sy: 0.04, sz: 0.14, mode: 1, life: 2.4, spin: 8, color: '#f2c14e' });
+    }
+  }
+
+  loot(x: number, z: number, color: string, rarity: number): void {
+    const y = groundHeight(x, z);
+    this.solid.add({ x, y: y + 0.5, z, vx: rnd(-1, 1), vy: 4.5, vz: rnd(-1, 1), sx: 0.22, sy: 0.12, sz: 0.3, mode: 4, life: 3.2, spin: 5, color });
+    if (rarity >= 1) {
+      this.glow.add({ x, y: y + 1.6, z, sx: 0.08, sy: 3.2, sz: 0.08, mode: 3, life: 1.6, spin: 0, rx: 0, ry: 0, color: new THREE.Color(color).multiplyScalar(0.7) });
+      for (let i = 0; i < 6 + rarity * 4; i++) {
+        this.glow.add({ x: x + rnd(-0.3, 0.3), y: y + rnd(0, 0.5), z: z + rnd(-0.3, 0.3), vx: rnd(-0.3, 0.3), vy: rnd(0.8, 2), vz: rnd(-0.3, 0.3), sx: 0.06, sy: 0.06, sz: 0.06, mode: 2, life: rnd(0.8, 1.6), color });
+      }
+    }
+  }
+
+  emerge(x: number, z: number, n = 8): void {
+    const y = groundHeight(x, z);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28;
+      this.solid.add({ x: x + Math.sin(a) * 0.3, y: y + 0.05, z: z + Math.cos(a) * 0.3, vx: Math.sin(a) * rnd(0.5, 1.5), vy: rnd(1.5, 3.5), vz: Math.cos(a) * rnd(0.5, 1.5), sx: 0.08, sy: 0.08, sz: 0.08, life: rnd(0.8, 1.3), color: Math.random() < 0.5 ? '#3b2e20' : '#2a3a22' });
+    }
+  }
+
+  levelUp(x: number, z: number): void {
+    const y = groundHeight(x, z);
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      this.glow.add({ x: x + Math.sin(a) * 0.7, y: y + rnd(0, 0.3), z: z + Math.cos(a) * 0.7, vx: Math.sin(a) * 0.2, vy: rnd(1.5, 3), vz: Math.cos(a) * 0.2, sx: 0.07, sy: 0.07, sz: 0.07, mode: 2, life: rnd(1, 1.6), color: '#ffd25a' });
+    }
+    this.ring(x, z, 2.2, '#ffd25a', 0.8);
+  }
+
+  /** Meteor: rock falls along a slanted path, lands after `dur` seconds (impact comes from the sim). */
+  meteor(x: number, z: number, dur: number): void {
+    const mesh = new THREE.Mesh(this.rockGeo, this.rockMat);
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+    this.meteors.push({ mesh, x, z, t: 0, dur });
+  }
+
+  impact(kind: 'meteor' | 'frost', x: number, z: number, r: number): void {
+    const y = groundHeight(x, z);
+    if (kind === 'meteor') {
+      for (const m of this.meteors.filter((m) => Math.hypot(m.x - x, m.z - z) < 0.5)) this.removeMeteor(m);
+      for (let i = 0; i < 36; i++) {
+        const a = Math.random() * 6.28;
+        const k = rnd(1.5, 5);
+        const s = rnd(0.08, 0.2);
+        this.solid.add({ x: x + Math.sin(a) * 0.4, y: y + 0.2, z: z + Math.cos(a) * 0.4, vx: Math.sin(a) * k, vy: rnd(3, 8), vz: Math.cos(a) * k, sx: s, sy: s, sz: s, life: rnd(1.5, 2.8), spin: rnd(5, 14), color: ['#3b2e20', '#2a2218', '#4a3a28', '#1a1410'][i % 4] });
+      }
+      for (let i = 0; i < 30; i++) {
+        const a = Math.random() * 6.28;
+        const k = rnd(0.5, 3.5);
+        this.glow.add({ x, y: y + 0.3, z, vx: Math.sin(a) * k, vy: rnd(1, 5), vz: Math.cos(a) * k, sx: 0.07, sy: 0.07, sz: 0.07, mode: 0, grav: 5, life: rnd(0.6, 1.6), color: i % 3 ? '#ff7a2a' : '#ffd36a' });
+      }
+      for (let i = 0; i < 14; i++) {
+        this.glow.add({ x: x + rnd(-r, r) * 0.6, y: y + 0.1, z: z + rnd(-r, r) * 0.6, vy: rnd(0.3, 0.8), sx: 0.05, sy: 0.05, sz: 0.05, mode: 2, life: rnd(2, 4), color: '#ff5a1a' });
+      }
+      this.ring(x, z, r * 1.2, '#ff9a4a', 0.45);
+      this.flash(x, y, z, '#ffa050', 40);
+    } else {
+      for (let i = 0; i < 22; i++) {
+        const a = (i / 22) * Math.PI * 2 + rnd(-0.1, 0.1);
+        const d = rnd(0.5, r);
+        const px = x + Math.sin(a) * d;
+        const pz = z + Math.cos(a) * d;
+        const h = rnd(0.3, 0.8);
+        this.solid.add({ x: px, y: groundHeight(px, pz) + h * 0.3, z: pz, sx: 0.12, sy: h, sz: 0.12, rx: Math.cos(a) * 0.5, ry: 0, rz: -Math.sin(a) * 0.5, mode: 3, spin: 0, life: rnd(1.6, 2.4), color: i % 2 ? '#bfe6ff' : '#8fc8f0' });
+      }
+      for (let i = 0; i < 24; i++) {
+        const a = Math.random() * 6.28;
+        this.glow.add({ x, y: y + 0.5, z, vx: Math.sin(a) * rnd(2, 5), vy: rnd(0, 1.5), vz: Math.cos(a) * rnd(2, 5), sx: 0.06, sy: 0.06, sz: 0.06, mode: 2, life: rnd(0.5, 1), color: '#cfefff' });
+      }
+      this.ring(x, z, r, '#9fdcff', 0.5);
+      this.flash(x, y, z, '#9fd0ff', 22);
+    }
+  }
+
+  private ring(x: number, z: number, r: number, color: string, life: number): void {
+    const mesh = new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, groundHeight(x, z) + 0.15, z);
+    mesh.layers.set(1);
+    this.scene.add(mesh);
+    this.rings.push({ mesh, age: 0, life, r });
+  }
+
+  private flash(x: number, y: number, z: number, color: string, peak: number): void {
+    this.flashLight.position.set(x, y + 1.5, z);
+    this.flashLight.color.set(color);
+    this.flashT = 0;
+    this.flashPeak = peak;
+  }
+
+  private removeMeteor(m: Meteor): void {
+    this.scene.remove(m.mesh);
+    this.meteors.splice(this.meteors.indexOf(m), 1);
+  }
+
+  swoosh(x: number, y: number, z: number, facing: number, style: string, variant: number): void {
+    this.slashPivot.position.set(x, y + (style === 'smash' ? 0.6 : 0.95), z);
+    this.slashPivot.rotation.set(0, facing - Math.PI / 2, 0);
+    // Smash: vertical arc; stab: short narrow arc; slash: wide arc, mirrored on the backhand
+    if (style === 'smash') this.slash.rotation.set(0, Math.PI / 2, Math.PI / 2);
+    else this.slash.rotation.set(-Math.PI / 2 + (variant % 2 ? 0.35 : -0.35), 0, 0);
+    this.slash.scale.set(style === 'stab' ? 0.7 : 1, style === 'stab' ? 0.45 : 1, 1);
+    this.slashMat.opacity = 0.9;
+  }
+
+  update(dt: number, hx: number, hy: number, hz: number): void {
+    this.solid.update(dt, hx, hy, hz);
+    this.glow.update(dt, hx, hy, hz);
+    this.slashMat.opacity = Math.max(0, this.slashMat.opacity - dt * 5);
+    for (const m of [...this.meteors]) {
+      m.t += dt;
+      const k = Math.min(1, m.t / m.dur);
+      const gy = groundHeight(m.x, m.z);
+      m.mesh.position.set(m.x - 5 * (1 - k), gy + 14 * (1 - k) + 0.2, m.z - 3 * (1 - k));
+      m.mesh.rotation.x += dt * 8;
+      m.mesh.rotation.y += dt * 5;
+      const p = m.mesh.position;
+      for (let i = 0; i < 2; i++) {
+        this.glow.add({ x: p.x + rnd(-0.2, 0.2), y: p.y + rnd(-0.2, 0.2), z: p.z + rnd(-0.2, 0.2), vx: rnd(-0.3, 0.3), vy: rnd(0, 0.6), vz: rnd(-0.3, 0.3), sx: 0.12, sy: 0.12, sz: 0.12, mode: 2, life: rnd(0.25, 0.5), color: i ? '#ff7a2a' : '#ffd36a' });
+      }
+      if (m.t > m.dur + 0.3) this.removeMeteor(m);
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.age += dt;
+      const k = r.age / r.life;
+      r.mesh.scale.setScalar(0.2 + k * r.r);
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = 1 - k;
+      if (k >= 1) {
+        this.scene.remove(r.mesh);
+        (r.mesh.material as THREE.Material).dispose();
+        this.rings.splice(i, 1);
+      }
+    }
+    this.flashT += dt;
+    this.flashLight.intensity = this.flashT < 0.5 ? this.flashPeak * (1 - this.flashT / 0.5) ** 2 : 0;
+  }
+}

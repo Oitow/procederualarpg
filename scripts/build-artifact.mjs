@@ -1,6 +1,5 @@
-// Builds self-contained HTML pages into dist-artifact/:
-//   gloomvale.html – the game (no dependencies)
-//   probe.html     – isometric 3D pixel-art style probe (three.js from jsDelivr via import map)
+// Builds a self-contained HTML page into dist-artifact/:
+//   gloomvale.html – the game (isometric 3D pixel art; three.js from jsDelivr via import map)
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { build } from 'vite';
 
@@ -51,19 +50,10 @@ const bodyOf = (file) => readFileSync(file, 'utf8').match(/<body>([\s\S]*?)<scri
 
 write('gloomvale.html', page({
   title: 'Gloomvale',
-  search: 'Gloomvale is an idle action RPG in the style of Diablo: a hooded wanderer walks a moonlit road at night and fights rats, bats, skeletons and ghouls automatically. Watch the 2D battle, follow life, experience, gold and danger level in the panel, and change the game speed. A procedural auto-battler.',
-  fonts: 'family=Alegreya+Sans:wght@400;700&family=Cinzel:wght@600',
-  css: readFileSync('src/style.css', 'utf8'),
-  body: bodyOf('index.html'),
-  js: await bundle('src/main.ts', 'game.js'),
-}));
-
-write('probe.html', page({
-  title: 'Gloomvale – Stilprobe',
-  search: 'A style test for the idle action RPG Gloomvale: an isometric forest clearing at night rendered as 3D pixel art, with outlines, dithering and torch light. A hooded hero fights rats, bats, skeletons and ghouls that shatter into pixel cubes and drop gold. Buttons switch the pixel size or turn the effect off for comparison.',
+  search: 'Gloomvale is an idle action RPG in the spirit of Diablo, rendered as isometric 3D pixel art: a wanderer walks an endless road through pine forests, graveyards, ruins and swamps and fights rats, bats, wolves, skeletons and ghouls that come from all sides. He casts meteors that dig craters and frost novas, finds loot with German names in rarity colours and wears it visibly. Zoom with pinch or wheel, change the game speed and inspect the equipment.',
   fonts: 'family=Pixelify+Sans:wght@400;700',
-  css: readFileSync('src/probe/probe.css', 'utf8'),
-  body: bodyOf('probe.html'),
-  js: await bundle('src/probe/main.ts', 'probe.js', [/^three/]),
+  css: readFileSync('src/game/style.css', 'utf8'),
+  body: bodyOf('index.html'),
+  js: await bundle('src/game/main.ts', 'game.js', [/^three/]),
   importMap: { imports: { three: `${THREE}/build/three.module.js`, 'three/examples/jsm/': `${THREE}/examples/jsm/` } },
 }));
