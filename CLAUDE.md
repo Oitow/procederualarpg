@@ -22,6 +22,7 @@ TypeScript + three.js (0.186), lil-gui, Vite 8, Vitest 5, TypeScript 7.
 Live pages (claude.ai artifacts, owned by the user; `npm run build:artifact` builds both into `dist-artifact/`):
 - Lab / Character Forge: https://claude.ai/artifact/E4KCVQrRGRqzfnSzx54fCK
 - Game / Gloomvale: https://claude.ai/artifact/MwDK3KVdfsSW4w5RfpYc38
+- Grim Forge (test: PS1-style hero + boss, `src/grim/`, `lab/grim.html`, `build-artifact.mjs grim`): https://claude.ai/artifact/24dRw5TSWEqLC5XxzKHdwM
 To update from a new session: build, read the artifact first, then publish `dist-artifact/gloomvale.html`
 or `character-forge.html` with that `url`, so the link stays the same.
 
