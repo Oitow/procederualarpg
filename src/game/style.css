@@ -18,10 +18,16 @@ html, body { height: 100%; margin: 0; background: #070a0f; color: var(--ink); ov
 .pop.spell.meteor { color: #ff8a3a; font-size: 22px; }
 .pop.spell.frost { color: #9fdcff; font-size: 21px; }
 .pop.level { color: #ffd25a; font-size: 24px; }
-.hp { position: absolute; left: 0; top: 0; margin-left: -20px; width: 40px; height: 6px; background: #000; border: 1px solid #000; }
+.hp { position: absolute; overflow: visible; left: 0; top: 0; margin-left: -20px; width: 40px; height: 6px; background: #000; border: 1px solid #000; }
 .hp i { display: block; height: 100%; background: #c8352b; }
 .hp.champ { width: 56px; margin-left: -28px; }
 .hp.champ i { background: #5a8cff; }
+.hp b { position: absolute; left: -20px; right: -20px; bottom: 7px; text-align: center; font-size: 12px; color: #ffcf8a; text-shadow: 1px 1px #000, -1px 0 #000; white-space: nowrap; }
+.pop.multi { color: #ffe6b0; font-size: 18px; width: 120px; margin-left: -60px; }
+.pop.dodge { color: #bfe0ff; font-size: 14px; width: 120px; margin-left: -60px; }
+.pop.streak { color: #ff5a3a; font-size: 24px; width: 200px; margin-left: -100px; letter-spacing: 0.04em; }
+.pop.spell.chain { color: #c8d8ff; font-size: 20px; }
+.pop.spell.steam { color: #f0f4ff; font-size: 22px; }
 
 /* Top bar */
 .top { position: absolute; top: calc(8px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; display: flex;
@@ -43,6 +49,8 @@ html, body { height: 100%; margin: 0; background: #070a0f; color: var(--ink); ov
 .biome.boss span { color: #ff6a4a; font-size: 26px; }
 .biome.won span { color: #ffd25a; font-size: 24px; }
 .biome.won small { color: #ffe0a8; }
+.biome.enc span { color: #ffb070; font-size: 22px; }
+.biome.enc.show { animation: biome 2.2s ease-out; }
 .biome.show { animation: biome 3.6s ease-out; }
 
 /* Stage line (under the level) and boss life bar */

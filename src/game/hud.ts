@@ -217,7 +217,7 @@ export class Hud {
   }
 
   /** Big centred banner: new biome, boss appears, boss defeated. */
-  banner(title: string, sub: string, cls: 'zone' | 'boss' | 'won'): void {
+  banner(title: string, sub: string, cls: 'zone' | 'boss' | 'won' | 'enc'): void {
     const b = this.el.biome;
     this.el['bn-title'].textContent = title;
     this.el['bn-sub'].textContent = sub;
@@ -456,15 +456,15 @@ export class Overlay {
     el.textContent = text;
     this.root.appendChild(el);
     this.pops.push({ el, x: x + (Math.random() - 0.5) * 0.5, y, z, age: 0, life });
-    if (this.pops.length > 40) this.pops.shift()!.el.remove();
+    if (this.pops.length > 26) this.pops.shift()!.el.remove();
   }
 
-  bar(id: number, champion: boolean): HTMLElement {
+  bar(id: number, champion: boolean, label = ''): HTMLElement {
     let b = this.bars.get(id);
     if (!b) {
       b = document.createElement('div');
       b.className = 'hp' + (champion ? ' champ' : '');
-      b.innerHTML = '<i></i>';
+      b.innerHTML = '<i></i>' + (label ? `<b>${esc(label)}</b>` : '');
       this.root.appendChild(b);
       this.bars.set(id, b);
     }

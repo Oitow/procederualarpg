@@ -110,7 +110,16 @@ let monsterGear = { rng: 1234567, nextId: 1 };
 export const BOSS_SCALE = 1.9;
 
 export function buildMonster(kind: Exclude<Kind, 'hero'>, champion: boolean, seed: number, boss?: number): Rig {
-  const r = kind === 'rat' ? rat() : kind === 'bat' ? bat() : kind === 'skeleton' ? skeleton(champion, seed, boss !== undefined) : kind === 'wolf' ? wolf() : kind === 'bog' ? bog() : ghoul();
+  const r =
+    kind === 'rat' ? rat()
+    : kind === 'bat' ? bat()
+    : kind === 'skeleton' ? skeleton(champion, seed, boss !== undefined)
+    : kind === 'wolf' ? wolf()
+    : kind === 'bog' ? bog()
+    : kind === 'spider' ? spider()
+    : kind === 'archer' ? archer(champion, seed)
+    : kind === 'cultist' ? cultist(seed)
+    : ghoul();
   r.root.scale.setScalar(CHAR_SCALE);
   r.height *= CHAR_SCALE;
   if (boss !== undefined) {
@@ -180,6 +189,95 @@ function skeleton(champion: boolean, seed: number, boss = false): Rig {
   r.style = weaponStyle(wpn);
   if (champion || seed % 4 === 0) dress(r, 'head', makeItem(g, 5, { base: champion ? 'horned' : 'helm', rarity: champion ? 2 : 0, tier: champion ? 3 : 0, mods: mods(['dented']) }), false);
   if (champion || seed % 3 === 0) dress(r, 'offhand', makeItem(g, 5, { base: champion ? 'tower' : 'buckler', rarity: champion ? 2 : 0, tier: champion ? 3 : 0, mods: mods(['rust', 'dented']) }), false);
+  return r;
+}
+
+/** Skeleton archer: bare bones, a bent bow in the left hand, a quiver on the back. */
+function archer(champion: boolean, seed: number): Rig {
+  const r = skeleton(champion, seed * 2 + 1, true);
+  r.kind = 'archer';
+  r.style = 'bow';
+  const L = new Layer(r, 'weapon');
+  const wood = '#5a3a20';
+  const hand = r.hands[1];
+  // Bow: an arc of short capsules in the hand's local YZ plane, string as a thin pale box
+  const n = 7;
+  for (let i = 0; i < n; i++) {
+    const a = -0.95 + (i / (n - 1)) * 1.9;
+    const y = Math.sin(a) * 0.5;
+    const z = Math.cos(a) * 0.22 - 0.05;
+    L.limb(hand, 0.022, 0.018, 0.18, [0.02, -0.06 + y, 0.08 + z], wood, [a, 0, 0], { seg: 5 });
+  }
+  L.box(hand, [0.012, 0.82, 0.012], [0.02, -0.06, 0.03], '#d8d0b0');
+  const sp = r.spine!;
+  L.limb(sp, 0.07, 0.06, 0.42, [0.1, 0.62, -0.16], '#4a3020', [0.35, 0, 0.3]);
+  for (let i = 0; i < 3; i++) L.box(sp, [0.015, 0.16, 0.015], [0.08 + i * 0.03, 0.72, -0.12], '#e8e0c8', [0.35, 0, 0.3]);
+  L.commit();
+  return r;
+}
+
+/** Ash cultist: hooded dark-red robe, a shadowed face with ember eyes, fire in the hand. */
+function cultist(seed: number): Rig {
+  const r = newRig('cultist', 1.8, 'cast');
+  humanoidBones(r, { hipY: 0.9, thigh: 0.4, shin: 0.42, shoulderX: 0.25, shoulderY: 0.46, upper: 0.3, fore: 0.28, headY: 0.57 });
+  const L = new Layer(r, 'body');
+  const dark = '#1a1214';
+  const sp = r.spine!;
+  L.ball(r.hips, [0.34, 0.22, 0.24], [0, -0.03, 0], dark);
+  L.ball(sp, [0.36, 0.58, 0.24], [0, 0.29, 0], dark);
+  for (let i = 0; i < 2; i++) {
+    L.limb(r.thighs[i], 0.08, 0.065, 0.38, [0, -0.02, 0], dark);
+    L.limb(r.shins[i], 0.062, 0.05, 0.38, [0, -0.02, 0], dark);
+    L.ball(r.feet[i], [0.1, 0.06, 0.2], [0, -0.03, 0.04], '#2a1a14');
+    L.ball(r.shoulders[i], [0.14, 0.14, 0.14], [0, -0.01, 0], dark);
+    L.limb(r.shoulders[i], 0.06, 0.05, 0.27, [0, -0.02, 0], dark);
+    L.limb(r.elbows[i], 0.05, 0.04, 0.25, [0, -0.01, 0], '#8a6a5a');
+  }
+  const h = r.head!;
+  L.ball(h, [0.24, 0.26, 0.24], [0, 0.16, 0.0], '#0c0808');
+  for (const sx of [-1, 1]) L.ball(h, [0.045, 0.03, 0.02], [sx * 0.055, 0.16, 0.115], '#ff8a2a', undefined, true);
+  // Fire in the right hand
+  L.add(r.hands[0], 'ico', [0.11, 0.11, 0.11], [0, -0.06, 0.05], '#ff7a2a', undefined, true);
+  L.commit();
+  const g = { rng: (seed * 2654435761) | 0, nextId: 1 };
+  const robe = makeItem(g, 8, { base: 'robe', rarity: 0, tier: 3, mods: seed % 2 ? ['tattered'] : ['charred'] });
+  robe.look = 20 + (seed % 10);
+  const hood = makeItem(g, 8, { base: 'hood', rarity: 0, tier: 3, mods: ['tattered'] });
+  hood.look = 20 + (seed % 10);
+  dress(r, 'chest', robe, false);
+  dress(r, 'head', hood, false);
+  return r;
+}
+
+/** Crawling spider: round abdomen, small head with a cluster of red eyes, eight jointed legs. */
+function spider(): Rig {
+  const r = newRig('spider', 0.5, 'bite');
+  r.hips.position.y = r.hipY = 0.26;
+  const L = new Layer(r, 'body');
+  const body = '#2e2834';
+  const dark = '#1c1820';
+  const mark = '#7a2a2a';
+  L.ball(r.hips, [0.42, 0.34, 0.5], [0, 0.06, -0.22], body);
+  L.ball(r.hips, [0.16, 0.05, 0.22], [0, 0.22, -0.24], mark); // red hourglass mark
+  r.spine = pivot(r.hips, 0, 0, 0.04);
+  L.ball(r.spine, [0.26, 0.2, 0.26], [0, 0, 0.05], dark);
+  r.head = pivot(r.spine, 0, 0.02, 0.18);
+  L.ball(r.head, [0.17, 0.13, 0.15], [0, 0, 0.02], body);
+  for (const [x, y] of [[-0.04, 0.04], [0.04, 0.04], [-0.07, 0.0], [0.07, 0.0]] as const) L.ball(r.head, [0.035, 0.035, 0.02], [x, y, 0.09], '#ff3a2a', undefined, true);
+  for (const sx of [-1, 1]) L.add(r.head, 'cone4', [0.03, 0.08, 0.03], [sx * 0.03, -0.06, 0.08], '#c8c0a0', [Math.PI - 0.4, 0, 0]);
+  // Legs: four per side, splayed out, knee up
+  for (let i = 0; i < 8; i++) {
+    const sx = i % 2 ? 1 : -1;
+    const k = Math.floor(i / 2);
+    const leg = pivot(r.spine, sx * 0.1, 0, 0.12 - k * 0.08);
+    leg.rotation.y = sx * (0.9 - k * 0.45) * (k < 2 ? 1 : 1) + (k >= 2 ? sx * 0.0 : 0);
+    L.limb(leg, 0.03, 0.022, 0.24, [0, 0, 0], body, [0, 0, -sx * 2.1], { seg: 5 });
+    const low = pivot(leg, sx * 0.2, 0.12, 0);
+    L.limb(low, 0.022, 0.012, 0.34, [0, 0, 0], dark, [0, 0, -sx * 0.45], { seg: 5 });
+    r.thighs.push(leg);
+    r.shins.push(low);
+  }
+  L.commit();
   return r;
 }
 
@@ -458,6 +556,12 @@ export interface Pose {
   feet?: [number, number];
   /** Has a shield in the left hand. */
   shield?: boolean;
+  /** Hero combo finisher shape ('circle' spin, 'line' lunge, 'smash', 'cone' wide cleave). */
+  finisher?: string;
+  /** Extra body turn (whirlwind / spin finisher), radians. */
+  spin?: number;
+  /** Dodge roll progress 0..1 (−1: none). */
+  roll?: number;
 }
 
 type Key = [number, number, number, number, number, number]; // shoulderX, shoulderZ, elbow, spineY, spineX, lunge
@@ -468,6 +572,10 @@ const KEYS: Record<string, [Key, Key]> = {
   smash0: [[-3.0, -0.2, -1.3, -0.2, -0.3, -0.05], [-0.7, 0.05, -0.05, 0.1, 0.45, 0.2]],
   stab0: [[-0.9, -0.15, -1.9, -0.4, -0.05, -0.06], [-1.6, 0.05, 0.0, 0.3, 0.12, 0.28]],
   claw0: [[-2.4, -0.5, -0.4, -0.3, -0.2, 0], [-0.6, 0.45, -0.2, 0.3, 0.4, 0.18]],
+  bow0: [[-1.55, 0.35, -1.9, -0.5, 0, -0.04], [-1.5, 0.25, -0.6, -0.45, 0, 0]],
+  cast0: [[-2.6, -0.3, -0.4, -0.1, -0.15, -0.04], [-1.4, 0.1, -0.1, 0.1, 0.25, 0.1]],
+  spin0: [[-1.6, 1.2, -0.2, -1.2, 0.05, 0], [-1.6, -1.2, -0.2, 1.4, 0.1, 0.05]],
+  thrust0: [[-0.7, -0.2, -2.0, -0.6, -0.05, -0.1], [-1.65, 0.05, 0.0, 0.45, 0.15, 0.45]],
 };
 
 const easeOut = (x: number) => 1 - (1 - x) * (1 - x);
@@ -482,6 +590,10 @@ function attackKey(r: Rig, p: Pose): Key | null {
   else if (r.style === 'smash') name = 'smash0';
   else if (r.style === 'stab') name = p.variant % 3 === 2 && r.kind === 'hero' ? 'slash0' : 'stab0';
   else if (r.style === 'claw') name = 'claw0';
+  else if (r.style === 'bow') name = 'bow0';
+  else if (r.style === 'cast') name = 'cast0';
+  // Hero combo finishers: spin (axe), overhead smash (mace), lunge (dagger)
+  if (r.kind === 'hero' && p.finisher) name = p.finisher === 'circle' ? 'spin0' : p.finisher === 'line' ? 'thrust0' : p.finisher === 'smash' ? 'smash0' : 'slash1';
   const [wind, hit] = KEYS[name];
   if (p.wind >= 0) return mix(READY, wind, easeOut(p.wind));
   if (p.strike < 0.3) return mix(wind, hit, easeIn(p.strike / 0.3));
@@ -491,9 +603,18 @@ function attackKey(r: Rig, p: Pose): Key | null {
 export function animate(r: Rig, p: Pose): void {
   r.body.position.set(0, 0, 0);
   r.body.rotation.set(0, 0, 0);
-  if (r.kind === 'rat' || r.kind === 'wolf' || r.kind === 'bog') quadruped(r, p);
+  if (r.kind === 'spider') spiderAnim(r, p);
+  else if (r.kind === 'rat' || r.kind === 'wolf' || r.kind === 'bog') quadruped(r, p);
   else if (r.kind === 'bat') batAnim(r, p);
   else humanoid(r, p);
+  if (p.spin) r.body.rotation.y = p.spin;
+  if (p.roll !== undefined && p.roll >= 0) {
+    // Dodge roll: tuck and tumble forward
+    const k = Math.sin(p.roll * Math.PI);
+    r.body.rotation.x = p.roll * Math.PI * 2;
+    r.body.position.y = 0.55 * k;
+    r.body.position.z = 0.1 * k;
+  }
   // Hit recoil: lean back and slide a little
   if (p.hurt > 0) {
     r.body.position.z -= 0.12 * p.hurt;
@@ -509,7 +630,7 @@ export function animate(r: Rig, p: Pose): void {
 
 function humanoid(r: Rig, p: Pose): void {
   const sp = p.speed;
-  const stiff = r.kind === 'skeleton';
+  const stiff = r.kind === 'skeleton' || r.kind === 'archer';
   const lurch = r.kind === 'ghoul';
   const ph = stiff ? Math.round(p.phase / (Math.PI / 4)) * (Math.PI / 4) : p.phase;
   const s = Math.sin(ph);
@@ -526,7 +647,7 @@ function humanoid(r: Rig, p: Pose): void {
   r.feet[0].rotation.x = -tR.rotation.x * 0.3 - kR.rotation.x * 0.4;
   r.feet[1].rotation.x = -tL.rotation.x * 0.3 - kL.rotation.x * 0.4;
   const breathe = Math.sin(p.t * 1.9);
-  r.hips.position.y = (r.kind === 'hero' ? 0.92 : r.kind === 'ghoul' ? 0.66 : 0.86) + Math.abs(c) * 0.045 * sp - 0.03 * sp;
+  r.hips.position.y = (r.kind === 'hero' ? 0.92 : r.kind === 'ghoul' ? 0.66 : r.kind === 'cultist' ? 0.9 : 0.86) + Math.abs(c) * 0.045 * sp - 0.03 * sp;
   r.hips.rotation.set(0, s * 0.14 * sp, c * 0.05 * sp + (lurch ? Math.sin(ph) * 0.14 * sp : 0));
   const spine = r.spine!;
   const baseX = lurch ? 0.5 : stiff ? 0.02 : 0.03;
@@ -570,7 +691,12 @@ function humanoid(r: Rig, p: Pose): void {
     spine.rotation.y += k[3];
     spine.rotation.x += k[4];
     r.body.position.z += k[5];
-    if (r.style === 'claw') {
+    if (r.style === 'bow') {
+      // Bow arm stretched toward the target, the right hand draws the string
+      sL.rotation.x = -1.55;
+      sL.rotation.z = -0.2;
+      eL.rotation.x = 0;
+    } else if (r.style === 'claw' || r.style === 'cast') {
       sL.rotation.x = k[0];
       sL.rotation.z = k[1];
       eL.rotation.x = k[2];
@@ -645,6 +771,28 @@ function quadruped(r: Rig, p: Pose): void {
     head.rotation.x += -0.35 * w + 0.4 * st;
     if (r.jaw) r.jaw.rotation.x = 0.6 * w + 0.1;
   }
+}
+
+function spiderAnim(r: Rig, p: Pose): void {
+  const sp = p.speed;
+  const ph = p.phase * 2.2;
+  r.thighs.forEach((l, i) => {
+    const sx = i % 2 ? 1 : -1;
+    const k = Math.floor(i / 2);
+    const off = (k + (i % 2)) % 2 ? Math.PI : 0;
+    l.rotation.x = Math.sin(ph + off) * 0.35 * sp;
+    l.rotation.z = Math.max(0, Math.cos(ph + off)) * 0.35 * sp * sx;
+    l.rotation.y = sx * (0.9 - k * 0.45) + Math.sin(ph + off) * 0.25 * sp;
+  });
+  r.hips.position.y = (r.hipY ?? 0.26) + Math.abs(Math.sin(ph)) * 0.02 * sp + Math.sin(p.t * 5) * 0.006;
+  r.head!.rotation.set(Math.sin(p.t * 4) * 0.05, Math.sin(p.t * 1.3) * 0.15, 0);
+  if (p.wind >= 0 || p.strike >= 0) {
+    const w = p.wind >= 0 ? easeOut(p.wind) : 0;
+    const st = p.strike >= 0 ? Math.sin(Math.min(1, p.strike / 0.6) * Math.PI) : 0;
+    r.body.position.z += -0.1 * w + 0.32 * st;
+    r.body.position.y += 0.12 * st;
+    r.hips.rotation.x = 0.25 * w - 0.2 * st;
+  } else r.hips.rotation.x = 0;
 }
 
 function batAnim(r: Rig, p: Pose): void {

@@ -2,8 +2,10 @@
 // The view interpolates between the last two sim states and reacts to sim events.
 
 import * as THREE from 'three';
-import { BALANCE, BOSS, SPELLS } from '../sim/data';
-import { BAG_SIZE, command, createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
+import { BALANCE, BOSS, ELITE, ROLES, SPELLS } from '../sim/data';
+import { BAG_SIZE, command, comboOf, createGame, heroStats, simulate, spawnEncounter, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
+import type { EncounterType } from '../sim/data';
+import { Crowd } from './crowd';
 import { SLOTS, isTwoHanded, makeItem, type ModId, type Slot } from '../sim/items';
 import { BIOME_NAMES, routeBiome, setRoute, zoneAt } from '../sim/world';
 import { Fx } from './fx';
@@ -14,13 +16,13 @@ import { disposeRig } from './parts';
 import { CUTOUT, PixelPipeline } from './pixel';
 import { Terrain, WATER_Y, groundHeight, type LightSource } from './terrain';
 
-const SAVE_KEY = 'gloomvale-idle.save.v4';
+const SAVE_KEY = 'gloomvale-idle.save.v5';
 
 function load(): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     const s = raw ? (JSON.parse(raw) as GameState) : null;
-    return s && s.version === 4 ? s : null;
+    return s && s.version === 5 ? s : null;
   } catch {
     return null;
   }
@@ -80,6 +82,9 @@ const worldLights = [0, 1, 2].map(() => {
 
 const terrain = new Terrain(scene);
 const fx = new Fx(scene);
+/** Instanced hordes: these kinds share one template rig per kind (draw calls don't grow with numbers). */
+const crowd = new Crowd(scene);
+const HERD = new Set(['rat', 'bat', 'spider', 'wolf', 'bog']);
 
 // Flames / glows of light sources: one instanced mesh, unlit, no outlines
 const FLAMES = 64;
@@ -108,7 +113,9 @@ let hero = buildHero(state.hero.equipment);
 scene.add(hero.root);
 
 interface MobView {
-  rig: Rig;
+  /** Own rig (champions, bosses, armed humanoids) or undefined: drawn through the crowd template. */
+  rig?: Rig;
+  herd?: string;
   /** Seconds since the last boss slam landed (drives the smash follow-through). */
   slam: number;
   phase: number;
@@ -130,6 +137,9 @@ const view = {
   speed: 0,
   swings: 0,
 };
+
+/** Rig used for a monster's size / colours (own rig or the crowd template). */
+const rigOf = (m: MobView): Rig => m.rig ?? crowd.template(m.herd!, () => buildMonster(m.herd as Enemy['type'], false, 1));
 
 const overlay = new Overlay(document.getElementById('fx')!);
 const hud = new Hud(document.getElementById('ui')!, {
@@ -166,7 +176,7 @@ function syncGear(): void {
 }
 
 function resetView(): void {
-  for (const m of mobs.values()) disposeRig(m.rig);
+  for (const m of mobs.values()) if (m.rig) disposeRig(m.rig);
   mobs.clear();
   overlay.clear();
   disposeRig(hero);
@@ -183,10 +193,18 @@ function resetView(): void {
 function mobFor(e: Enemy): MobView {
   let m = mobs.get(e.id);
   if (!m) {
-    const rig = buildMonster(e.type, e.champion, e.id, e.boss?.zone);
-    rig.root.rotation.order = 'YXZ';
-    scene.add(rig.root);
-    m = { rig, slam: 9, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
+    if (HERD.has(e.type) && !e.champion && !e.boss) {
+      m = { herd: e.type, slam: 9, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
+    } else {
+      const rig = buildMonster(e.type, e.champion, e.id, e.boss?.zone);
+      rig.root.rotation.order = 'YXZ';
+      if (e.affix) {
+        rig.mat.color.set(ELITE[e.affix].color).lerp(new THREE.Color('#ffffff'), 0.45);
+        rig.mat.userData.baseColor = rig.mat.color.clone();
+      }
+      scene.add(rig.root);
+      m = { rig, slam: 9, phase: Math.random() * 6, speed: 0, facing: e.facing, x: e.x, z: e.z, emerged: false };
+    }
     mobs.set(e.id, m);
   }
   return m;
@@ -195,41 +213,85 @@ function mobFor(e: Enemy): MobView {
 // ------------------------------------------------------------------ events → visuals
 
 let shake = 0;
+/** Freeze frames on heavy hits (seconds of real time). */
+let hitStop = 0;
+let dodgePop = 0;
+/** Kill streak ("Massaker"): kills in quick succession. */
+const streak = { n: 0, t: 0, shown: 0 };
+type HitEvent = Extract<GameEvent, { kind: 'hit' }>;
 function onEvents(events: GameEvent[]): void {
   const h = state.hero;
+  const batch: HitEvent[] = [];
   for (const e of events) {
     switch (e.kind) {
       case 'hit': {
         if (e.target === 'hero') {
           overlay.pop(view.x, groundHeight(view.x, view.z) + 2.1, view.z, `-${e.amount}`, 'hurt');
         } else {
-          const m = mobs.get(e.target);
-          const en = state.enemies.find((x) => x.id === e.target);
-          const x = en?.x ?? m?.x ?? h.x;
-          const z = en?.z ?? m?.z ?? h.z;
-          const top = groundHeight(x, z) + (m?.rig.height ?? 1.5) + 0.2;
-          overlay.pop(x, top, z, e.crit ? `${e.amount}!` : `${e.amount}`, e.spell ? `spell ${e.spell}` : e.crit ? 'crit' : 'hit');
-          if (!e.spell) {
-            view.swings++;
-            fx.swoosh(view.x, groundHeight(view.x, view.z), view.z, h.facing, hero.style, view.swings);
+          batch.push(e);
+        }
+        break;
+      }
+      case 'attack': {
+        const y = groundHeight(e.x, e.z);
+        view.swings++;
+        fx.strike(e.shape, e.x, y, e.z, e.facing, e.range, e.width, e.last, view.swings, e.ahead);
+        if (e.last && e.n > 0) {
+          hitStop = Math.max(hitStop, 0.07);
+          if (e.ahead) {
+            shake = Math.max(shake, 0.2);
+            terrain.addCrater({ x: e.x + Math.sin(e.facing) * e.ahead, z: e.z + Math.cos(e.facing) * e.ahead, r: e.range * 0.4, depth: 0.12, kind: 'fire' });
           }
         }
+        if (e.dash) for (let i = 0; i < 8; i++) fx.glow.add({ x: e.x + Math.sin(e.facing) * e.dash * (i / 8), y: y + 0.5 + Math.random() * 0.8, z: e.z + Math.cos(e.facing) * e.dash * (i / 8), vy: 0.2, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.4, color: '#7a5aff' });
         break;
       }
       case 'kill': {
         const m = mobs.get(e.id);
+        streak.n++;
+        streak.t = 2.5;
         if (m) {
+          const r = rigOf(m);
           const gy = groundHeight(m.x, m.z);
-          fx.shatter(m.x, gy, m.z, m.rig.height, m.rig.colors, view.x, view.z, m.rig.root.scale.x > 1.1);
+          const small = !!m.herd && r.height < 0.7;
+          fx.shatter(m.x, gy, m.z, r.height, r.colors, view.x, view.z, (m.rig?.root.scale.x ?? 1) > 1.4);
+          if (small) fx.sparks(m.x, gy + 0.3, m.z, '#5a2a1a', 3, 1.5);
           if (e.gold) {
             fx.coins(m.x, gy, m.z, Math.min(8, 1 + Math.floor(e.gold / 6)));
-            overlay.pop(m.x, gy + m.rig.height + 0.5, m.z, `+${e.gold}`, 'gold');
+            if (!small) overlay.pop(m.x, gy + r.height + 0.5, m.z, `+${e.gold}`, 'gold');
           }
-          disposeRig(m.rig);
+          if (m.rig) disposeRig(m.rig);
           mobs.delete(e.id);
         }
         break;
       }
+      case 'encounter': {
+        if (e.title) hud.banner(e.title, e.type === 'swarm' || e.type === 'mixed' ? `${e.count} Gegner` : 'Achtung', 'enc');
+        if (e.type === 'swarm' || e.type === 'mixed' || e.type === 'chargers')
+          for (const a of e.dirs) fx.dust(view.x + Math.sin(a) * 6.5, view.z + Math.cos(a) * 6.5, -Math.sin(a), -Math.cos(a), 14);
+        break;
+      }
+      case 'hazard':
+        fx.warn(e.x, e.z, e.radius, e.delay / speed, e.hazard === 'fire' ? '#ff6a2a' : '#ff3a22');
+        break;
+      case 'blast':
+        fx.blast(e.hazard, e.x, e.z, e.radius);
+        terrain.addCrater({ x: e.x, z: e.z, r: e.radius * 0.45, depth: e.hazard === 'blast' ? 0.3 : 0.1, kind: 'fire' });
+        shake = Math.max(shake, e.hazard === 'blast' ? 0.3 : 0.12);
+        break;
+      case 'leap':
+        fx.leapLine(e.x, e.z, e.dx, e.dz, 5.5, ROLES.charger.wind / speed + 0.25);
+        break;
+      case 'dodged':
+        if (dodgePop <= 0) {
+          dodgePop = 0.6;
+          overlay.pop(view.x, groundHeight(view.x, view.z) + 2.2, view.z, 'Ausgewichen', 'dodge');
+        }
+        fx.sparks(view.x, groundHeight(view.x, view.z) + 1, view.z, '#d8e8ff', 5);
+        break;
+      case 'shoot':
+        if (e.hero) fx.sparks(e.x, groundHeight(e.x, e.z) + 1.1, e.z, '#9ac8ff', 3, 1);
+        break;
       case 'loot':
         fx.loot(e.x, e.z, RARITY_COLORS[e.item.rarity], e.item.rarity);
         break;
@@ -281,7 +343,7 @@ function onEvents(events: GameEvent[]): void {
       case 'respawn':
         for (const m of mobs.values()) {
           fx.emerge(m.x, m.z, 5);
-          disposeRig(m.rig);
+          if (m.rig) disposeRig(m.rig);
         }
         mobs.clear();
         fx.levelUp(view.x, view.z);
@@ -290,7 +352,41 @@ function onEvents(events: GameEvent[]): void {
         break;
     }
   }
+  popHits(batch);
+  void h;
   hud.onEvents(state, events);
+}
+
+/**
+ * Damage numbers of one tick: a few single numbers, the rest merged into one "N× total" number
+ * so a horde doesn't drown the screen.
+ */
+function popHits(batch: HitEvent[]): void {
+  if (!batch.length) return;
+  batch.sort((a, b) => b.amount - a.amount);
+  const single = batch.length <= 3 ? batch : batch.slice(0, 2);
+  for (const e of single) {
+    const x = e.x ?? view.x;
+    const z = e.z ?? view.z;
+    const m = mobs.get(e.target as number);
+    const top = groundHeight(x, z) + (m ? rigOf(m).height : 1.5) + 0.2;
+    overlay.pop(x, top, z, e.crit ? `${e.amount}!` : `${e.amount}`, e.spell ? `spell ${e.spell}` : e.crit ? 'crit' : 'hit');
+    if (e.crit && !e.spell) fx.sparks(x, top - 0.6, z, '#ffd27a', 4, 1.6);
+  }
+  if (batch.length > single.length) {
+    const rest = batch.slice(single.length);
+    let sx = 0;
+    let sz = 0;
+    let sum = 0;
+    for (const e of rest) {
+      sx += e.x ?? view.x;
+      sz += e.z ?? view.z;
+      sum += e.amount;
+    }
+    const x = sx / rest.length;
+    const z = sz / rest.length;
+    overlay.pop(x, groundHeight(x, z) + 1.6, z, `${rest.length}× ${sum}`, 'multi', 1.1);
+  }
 }
 
 // ------------------------------------------------------------------ camera + zoom input
@@ -463,6 +559,11 @@ function updateAura(dt: number, t: number, hy: number): void {
   }
 }
 
+const NO_TINT = new THREE.Color(1, 1, 1);
+const HURT_TINT = new THREE.Color(3, 3, 3);
+const CHILL_TINT = new THREE.Color(0.7, 0.95, 1.5);
+const SHOCK_TINT = new THREE.Color(1.3, 1.3, 2);
+
 function attackPhase(timer: number, period: number, engaged: boolean): { wind: number; strike: number } {
   if (!engaged) return { wind: -1, strike: timer < 0.3 ? timer / 0.3 : -1 };
   const W = Math.min(0.32, period * 0.45);
@@ -512,8 +613,14 @@ function render(dt: number, alpha: number, t: number): void {
     const fz_ = view.z - fwdX * side + fwdZ * swing;
     feet[i] = Math.max(-0.3, Math.min(0.3, groundHeight(fx_, fz_) - hy));
   }
+  const combo = comboOf(h.equipment.weapon);
+  const nextHit = combo.hits[h.combo % combo.hits.length];
   const ht = h.attackTimer + alpha * tick;
-  const ap = attackPhase(ht, 1 / stats.attackSpeed, h.engaged && h.respawn <= 0);
+  const ap = attackPhase(ht, nextHit.time / stats.attackSpeed, h.engaged && h.respawn <= 0);
+  // Wind-up shows the coming strike, the follow-through the strike just made
+  const shown = combo.hits[ap.wind >= 0 ? h.combo % combo.hits.length : h.swing % combo.hits.length];
+  const fin = combo.hits.length > 1 && shown === combo.hits[combo.hits.length - 1];
+  const finisher = fin ? (shown.shape === 'circle' ? (shown.ahead ? 'smash' : 'circle') : shown.shape === 'line' ? 'line' : shown.shape === 'cone' ? 'cone' : undefined) : undefined;
   const castT = h.castTimer + alpha * tick;
   const pose: Pose = {
     t,
@@ -527,6 +634,8 @@ function render(dt: number, alpha: number, t: number): void {
     dead: h.respawn > 0 ? 1 - h.respawn / BALANCE.hero.respawnTime : 0,
     feet,
     shield: !!h.equipment.offhand && !isTwoHanded(h.equipment.weapon) && h.equipment.offhand.base !== 'tome',
+    finisher,
+    spin: finisher === 'circle' && ap.strike >= 0 ? -Math.min(1, ap.strike * 1.6) * Math.PI * 2 : 0,
   };
   animate(hero, pose);
   updateAura(dt, t, hy);
@@ -537,7 +646,8 @@ function render(dt: number, alpha: number, t: number): void {
   lantern.intensity = 7 * (0.9 + 0.1 * Math.sin(t * 11) * Math.sin(t * 4.3));
   CUTOUT.uHero.value.set(view.x, hy + 0.9, view.z);
 
-  // Monsters
+  // Monsters: own rigs, or stamped through the crowd templates (hordes)
+  crowd.begin();
   const alive = new Set<number>();
   for (const e of s.enemies) {
     if (e.dead > 0) continue;
@@ -550,24 +660,17 @@ function render(dt: number, alpha: number, t: number): void {
     const d = Math.hypot(mx - m.x, mz - m.z);
     m.x = mx;
     m.z = mz;
-    m.speed += (Math.min(1, (dt > 0 ? d / dt : 0) / (Math.max(0.5, e.moveSpeed) * speed * 0.6)) - m.speed) * Math.min(1, dt * 8);
-    m.phase += (d * (e.type === 'rat' ? 5 : e.type === 'wolf' ? 3 : e.type === 'bog' ? 4 : 3.4)) / (b ? 1.9 : 1);
+    const knockV = Math.hypot(e.kx, e.kz);
+    const walkV = Math.max(0, (dt > 0 ? d / dt : 0) / Math.max(0.01, speed) - knockV);
+    m.speed += (Math.min(1, walkV / (Math.max(0.5, e.moveSpeed) * 0.6)) - m.speed) * Math.min(1, dt * 8);
+    m.phase += ((dt > 0 ? Math.min(d, walkV * dt * speed) : 0) * (e.type === 'rat' ? 5 : e.type === 'spider' ? 4 : e.type === 'wolf' ? 3 : e.type === 'bog' ? 4 : 3.4)) / (b ? 1.9 : 1);
     m.facing = turnTo(m.facing, e.facing, dt * 10);
     const gy = groundHeight(mx, mz);
     const age = e.age + alpha * tick;
     const em = Math.min(1, Math.max(0, age / BALANCE.monster.emerge));
     if (!m.emerged && age >= 0) {
       m.emerged = true;
-      fx.emerge(mx, mz, e.champion ? 14 : 8);
-    }
-    const r = m.rig;
-    r.root.visible = age >= 0;
-    r.root.position.set(mx, Math.max(gy, e.type === 'bat' ? WATER_Y : gy) - (1 - em) * r.height * 0.9, mz);
-    r.root.rotation.y = m.facing;
-    if (e.type === 'rat' || e.type === 'wolf' || e.type === 'bog') {
-      const len = (e.type === 'wolf' ? 0.5 : e.type === 'bog' ? 0.4 : 0.3) * (b ? 2 : 1);
-      const slope = groundHeight(mx + Math.sin(m.facing) * len, mz + Math.cos(m.facing) * len) - groundHeight(mx - Math.sin(m.facing) * len, mz - Math.cos(m.facing) * len);
-      r.root.rotation.x = -Math.atan2(slope, len * 2);
+      if (!e.swarm) fx.emerge(mx, mz, e.champion ? 14 : 8);
     }
     const period = 1 / (e.attackSpeed * (e.chill > 0 ? BALANCE.hero.chill.slow : 1));
     const map = attackPhase(e.attackTimer + alpha * tick, period, e.engaged);
@@ -575,12 +678,15 @@ function render(dt: number, alpha: number, t: number): void {
     m.slam += dt * speed;
     let wind = map.wind;
     let strike = map.strike;
-    const baseStyle = r.style;
+    let lift = 0;
+    const r0 = rigOf(m);
+    const baseStyle = r0.style;
+    let style = baseStyle;
     if (b?.act === 'slam' || (b?.act === 'charge' && b.actT > 0)) {
       const full = b.act === 'slam' ? BOSS.slam.delay : BOSS.charge.wind;
       wind = 1 - Math.max(0, b.actT) / full;
       strike = -1;
-      if (b.act === 'slam' && r.kind === 'skeleton') r.style = 'smash';
+      if (b.act === 'slam' && r0.kind === 'skeleton') style = 'smash';
     } else if (b?.act === 'charge') {
       wind = -1;
       strike = 0.25;
@@ -588,42 +694,104 @@ function render(dt: number, alpha: number, t: number): void {
     } else if (m.slam < 0.45) {
       wind = -1;
       strike = m.slam / 0.45;
-      if (r.kind === 'skeleton') r.style = 'smash';
+      if (r0.kind === 'skeleton') style = 'smash';
+    } else if (e.act === 'aim') {
+      // Archers draw, cultists raise the fire
+      const full = e.role === 'ranged' ? ROLES.ranged.aim : 0.6;
+      wind = Math.min(1, 1 - Math.max(0, e.actT - alpha * tick) / full);
+      strike = -1;
+    } else if (e.role === 'ranged' || e.role === 'caster') {
+      wind = -1;
+      strike = e.attackTimer < 0.3 ? e.attackTimer / 0.3 : -1;
+    } else if (e.act === 'wind') {
+      wind = 1 - Math.max(0, e.actT) / ROLES.charger.wind;
+      strike = -1;
+    } else if (e.act === 'leap') {
+      const k = 1 - Math.max(0, e.actT) / ROLES.charger.time;
+      wind = -1;
+      strike = 0.3;
+      m.speed = 1;
+      lift = Math.sin(Math.min(1, k * 1.6) * Math.PI) * 0.6;
     }
-    animate(r, {
+    // Knocked back: thrown up a little; stunned: wobble
+    lift += Math.min(0.7, knockV * 0.09);
+    const stunned = e.stun > 0;
+    const pose: Pose = {
       t: t + e.id * 1.7,
       phase: m.phase,
-      speed: m.speed,
-      wind,
-      strike,
+      speed: stunned ? 0 : m.speed,
+      wind: stunned ? -1 : wind,
+      strike: stunned ? -1 : strike,
       variant: 0,
       cast: -1,
-      hurt: e.hurt < 0.2 ? 1 - e.hurt / 0.2 : 0,
+      hurt: e.hurt < 0.2 ? 1 - e.hurt / 0.2 : knockV > 1 ? 1 : 0,
       dead: 0,
-      shield: r.layers.has('offhand'),
-    });
-    r.style = baseStyle;
-    flash(r, e.hurt < 0.1 ? (b ? 0.5 : 0.9) : 0);
-    if (!r.mat.userData.baseColor) r.mat.userData.baseColor = r.mat.color.clone();
-    if (e.chill > 0) r.mat.color.set('#9fd4ff');
-    else r.mat.color.copy(r.mat.userData.baseColor);
-    // Life bar
-    const bar = overlay.bar(e.id, e.champion);
-    const show = (e.life < e.maxLife || e.champion) && em >= 1 && !b;
+      shield: !!m.rig?.layers.has('offhand'),
+    };
+    const fly = e.type === 'bat';
+    const place = (r: Rig) => {
+      r.root.position.set(mx, Math.max(gy, fly ? WATER_Y : gy) - (1 - em) * r.height * 0.9 + lift, mz);
+      r.root.rotation.y = m.facing + (stunned ? Math.sin(t * 14) * 0.25 : 0);
+      r.root.rotation.x = 0;
+      if (e.type === 'rat' || e.type === 'wolf' || e.type === 'bog' || e.type === 'spider') {
+        const len = (e.type === 'wolf' ? 0.5 : e.type === 'bog' ? 0.4 : 0.3) * (b ? 2 : 1);
+        const slope = groundHeight(mx + Math.sin(m.facing) * len, mz + Math.cos(m.facing) * len) - groundHeight(mx - Math.sin(m.facing) * len, mz - Math.cos(m.facing) * len);
+        r.root.rotation.x = -Math.atan2(slope, len * 2) - (e.act === 'leap' ? 0.3 : 0);
+      }
+      r.style = style;
+      animate(r, pose);
+      r.style = baseStyle;
+    };
+    if (m.rig) {
+      const r = m.rig;
+      r.root.visible = age >= 0;
+      place(r);
+      flash(r, e.hurt < 0.1 ? (b ? 0.5 : 0.9) : 0);
+      if (!r.mat.userData.baseColor) r.mat.userData.baseColor = r.mat.color.clone();
+      if (e.chill > 0) r.mat.color.set('#9fd4ff');
+      else r.mat.color.copy(r.mat.userData.baseColor);
+    } else if (age >= 0) {
+      const tint = e.hurt < 0.1 ? HURT_TINT : e.chill > 0 ? CHILL_TINT : e.shock > 0 ? SHOCK_TINT : NO_TINT;
+      crowd.add(m.herd!, () => buildMonster(m.herd as Enemy['type'], false, 1), place, tint);
+    }
+    // Life bar (champions: with their affix)
+    const bar = overlay.bar(e.id, e.champion, e.affix ? ELITE[e.affix].name : '');
+    const show = (e.life < e.maxLife || e.champion) && em >= 1 && !b && !(e.swarm && e.life >= e.maxLife);
     bar.style.display = show ? 'block' : 'none';
     if (show) {
-      const sp = pipe.project(mx, gy + r.height + 0.25, mz);
+      const sp = pipe.project(mx, gy + r0.height * (m.rig ? 1 : 1) + 0.25 + lift, mz);
       bar.style.transform = `translate(${Math.round(sp.x)}px, ${Math.round(sp.y)}px)`;
       (bar.firstChild as HTMLElement).style.width = `${(e.life / e.maxLife) * 100}%`;
     }
+    if (stunned && Math.random() < dt * 6) fx.glow.add({ x: mx + Math.sin(t * 8) * 0.25, y: gy + r0.height + 0.15, z: mz + Math.cos(t * 8) * 0.25, vy: 0.2, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.35, color: '#ffe07a' });
   }
+  crowd.end();
   for (const [id, m] of mobs) {
     if (!alive.has(id)) {
-      disposeRig(m.rig);
+      if (m.rig) disposeRig(m.rig);
       mobs.delete(id);
     }
   }
   overlay.prune(alive);
+
+  // Projectiles (interpolated along their flight)
+  const shots: [number, number, number, number, string][] = [];
+  for (const p of s.shots) {
+    const k = alpha * tick * p.speed;
+    const x = p.x - p.dx * p.speed * tick + p.dx * k;
+    const z = p.z - p.dz * p.speed * tick + p.dz * k;
+    if (p.age < tick) continue;
+    shots.push([x, groundHeight(x, z) + (p.kind === 'arrow' ? 1.0 : 1.1), z, Math.atan2(p.dx, p.dz), p.kind]);
+  }
+  fx.projectiles(shots);
+  if (streak.t > 0) {
+    streak.t -= dt;
+    if (streak.n >= 10 && streak.n >= streak.shown + 10) {
+      streak.shown = streak.n - (streak.n % 10);
+      overlay.pop(view.x, hy + 2.8, view.z, `Massaker ×${streak.shown}`, 'streak', 1.5);
+    }
+  } else streak.n = streak.shown = 0;
+  if (dodgePop > 0) dodgePop -= dt;
 
   // World streaming, lights, particles, camera
   terrain.update(view.x, view.z, Math.max(22, zoomNow * 2), 1);
@@ -663,7 +831,8 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   time += dt;
-  acc += dt * speed;
+  if (hitStop > 0) hitStop -= dt;
+  else acc += dt * speed;
   let steps = 0;
   while (acc >= BALANCE.tick && steps < 40) {
     prevHero = [state.hero.x, state.hero.z];
@@ -733,6 +902,13 @@ document.addEventListener('visibilitychange', () => {
     for (let i = 0; i < n && state.bag.length < BAG_SIZE; i++) state.bag.push(makeItem(g, level, { rarity: (i % 4) as 0 }));
     state.nextId = g.nextId;
     hud.dirty();
+  },
+  /** Visual checks: throw an encounter at the hero now ('swarm', 'ranged', 'elite', 'chargers', 'mixed', 'pack'). */
+  spawn: (type: EncounterType, danger?: number) => {
+    if (danger) state.danger = danger;
+    const ev: GameEvent[] = [];
+    spawnEncounter(state, ev, type);
+    onEvents(ev);
   },
   info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, chunks: terrain.chunks.size, programs: renderer.info.programs?.length }),
   fastForward: (sec: number) => {

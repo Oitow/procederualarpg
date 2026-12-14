@@ -50,8 +50,8 @@ export function capsule(r0: number, r1: number, len: number, seg = 8): Float32Ar
   return t;
 }
 
-export type Kind = 'hero' | 'rat' | 'bat' | 'skeleton' | 'ghoul' | 'wolf' | 'bog';
-export type AttackStyle = 'slash' | 'smash' | 'stab' | 'claw' | 'bite' | 'swoop';
+export type Kind = 'hero' | 'rat' | 'bat' | 'skeleton' | 'ghoul' | 'wolf' | 'bog' | 'spider' | 'archer' | 'cultist';
+export type AttackStyle = 'slash' | 'smash' | 'stab' | 'claw' | 'bite' | 'swoop' | 'bow' | 'cast';
 
 export interface Rig {
   kind: Kind;

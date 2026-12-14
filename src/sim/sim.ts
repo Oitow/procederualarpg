@@ -1,7 +1,8 @@
 // The simulation: a plain, serialisable state advanced in fixed ticks on a 2D ground plane (x, z).
 // No DOM, no rendering – the view only reads the state and the returned events.
 
-import { BALANCE, BOSS, MONSTER_BY_ID, SPELLS, STAGE, ZONES, curve, type BossSkill, type MonsterShape, type SpellId, type ZoneDef } from './data';
+import { BALANCE, BOSS, ELITE, ELITE_FX, ENCOUNTERS, MONSTER_BY_ID, ROLES, SPELLS, STAGE, SWARM, ZONES, curve, type BossSkill, type EliteAffix, type EncounterType, type HitShape, type MonsterShape, type Role, type SpellId, type ZoneDef } from './data';
+import { comboOf, heroTick } from './hero';
 import { BASE_BY_ID, gearStats, isTwoHanded, makeItem, rollRarity, salvageValue, slotsFor, type Equipment, type Item, type Slot } from './items';
 import { chance, int, rand, range } from './rng';
 import { pathZ, type Biome } from './world';
@@ -48,13 +49,32 @@ export interface Hero {
   /** Direction of the last hit taken (radians), for the recoil. */
   hurtDir: number;
   equipment: Equipment;
+  /** Next strike of the weapon combo, strike that was just made, seconds since the last swing. */
+  combo: number;
+  swing: number;
+  comboIdle: number;
+  /** > 0: invulnerable (dodge roll). */
+  iframe: number;
+  /** What the movement AI is doing (view + tests). */
+  mode: HeroMode;
+  /** Seconds without an enemy in reach (the "Halten" stance still chases after a while). */
+  idle: number;
 }
+
+export type HeroMode = 'walk' | 'fight' | 'dodge' | 'kite' | 'retreat' | 'hold' | 'cast';
 
 export interface Enemy {
   id: number;
   type: MonsterShape;
+  role: Role;
   level: number;
   champion: boolean;
+  /** Champion modifier (Schnell, Gepanzert, Explosiv, Vampirisch). */
+  affix?: EliteAffix;
+  /** Member of a horde (weaker, counts less for the stage). */
+  swarm?: boolean;
+  /** Stage progress for killing it. */
+  worth: number;
   life: number;
   maxLife: number;
   damage: number;
@@ -71,6 +91,24 @@ export interface Enemy {
   age: number;
   /** > 0 while slowed by frost. */
   chill: number;
+  /** > 0: stunned (no moving, no attacking). */
+  stun: number;
+  /** > 0: running away in fear. */
+  fear: number;
+  /** > 0: shocked (lightning) – takes more critical hits. */
+  shock: number;
+  /** Knockback velocity (m/s), decays quickly. */
+  kx: number;
+  kz: number;
+  /** Swarm: angle of its place on the ring around the hero (they flank and surround). */
+  slot: number;
+  /** Role special: '' | 'aim' (archer / caster wind-up) | 'wind' (charger crouch) | 'leap'. */
+  act: '' | 'aim' | 'wind' | 'leap';
+  actT: number;
+  /** Leap direction (unit vector), cooldown of the special. */
+  dx: number;
+  dz: number;
+  cd: number;
   /** > 0 once dead: seconds since death (corpse shatters, then removed). */
   dead: number;
   /** Boss of the zone (special attacks), see `BossState`. */
@@ -94,6 +132,44 @@ export interface BossState {
   dz: number;
   /** Charge already hit. */
   hit: boolean;
+}
+
+/** A projectile: enemy arrows (dodgeable) or the hero's bolts / daggers (pierce). */
+export interface Shot {
+  id: number;
+  hero: boolean;
+  kind: 'arrow' | 'bolt' | 'dagger';
+  x: number;
+  z: number;
+  /** Unit direction, speed (m/s), seconds left, age. */
+  dx: number;
+  dz: number;
+  speed: number;
+  t: number;
+  age: number;
+  damage: number;
+  /** Hit radius (m). */
+  r: number;
+  /** Enemies it may still pass through (hero shots). */
+  pierce: number;
+  /** Ids already hit (hero shots). */
+  hit: number[];
+  crit: boolean;
+  from: number;
+  knock: number;
+}
+
+/** A telegraphed ground attack: a ring grows for `delay` seconds, then it goes off. */
+export interface Hazard {
+  id: number;
+  kind: 'fire' | 'blast';
+  x: number;
+  z: number;
+  r: number;
+  t: number;
+  delay: number;
+  damage: number;
+  from: number;
 }
 
 export interface PendingSpell {
@@ -129,12 +205,16 @@ export type Command =
   | { kind: 'autoBoss'; on: boolean };
 
 export interface GameState {
-  version: 4;
+  version: 5;
   rng: number;
   time: number;
   hero: Hero;
   enemies: Enemy[];
   pending: PendingSpell[];
+  shots: Shot[];
+  hazards: Hazard[];
+  /** Current fight (what the road threw at the hero). */
+  encounter: EncounterType;
   nextId: number;
   /** Danger level = monster level of the current stage (the boss: one more). */
   danger: number;
@@ -172,7 +252,15 @@ export interface GameState {
 }
 
 export type GameEvent =
-  | { kind: 'hit'; target: 'hero' | number; amount: number; crit: boolean; spell?: SpellId; from?: number }
+  | { kind: 'hit'; target: 'hero' | number; amount: number; crit: boolean; spell?: SpellId; from?: number; x?: number; z?: number }
+  | { kind: 'attack'; weapon: string; hit: number; last: boolean; shape: HitShape; x: number; z: number; facing: number; range: number; width: number; n: number; ahead?: number; dash?: number }
+  | { kind: 'dodged'; x: number; z: number }
+  | { kind: 'encounter'; type: EncounterType; title: string; count: number; dirs: number[] }
+  | { kind: 'shoot'; id: number; from: number; hero: boolean; shotKind: Shot['kind']; x: number; z: number }
+  | { kind: 'aim'; id: number; role: Role }
+  | { kind: 'hazard'; id: number; hazard: Hazard['kind']; x: number; z: number; radius: number; delay: number }
+  | { kind: 'blast'; hazard: Hazard['kind']; x: number; z: number; radius: number }
+  | { kind: 'leap'; id: number; x: number; z: number; dx: number; dz: number }
   | { kind: 'kill'; id: number; xp: number; gold: number; x: number; z: number }
   | { kind: 'levelup'; level: number }
   | { kind: 'death' }
@@ -225,6 +313,9 @@ export function heroStats(level: number, eq: Equipment = {}): HeroStats {
   return s;
 }
 
+/** How many enemies a weapon's combo hits on average (cleaves, spins, piercing bolts). */
+const COMBO_AOE: Record<string, number> = { fists: 1, sword: 1.35, axe: 1.45, mace: 1.4, dagger: 1.15, staff: 1.4 };
+
 /** Single number to compare loadouts: offence × effective life against the current danger. */
 export function power(level: number, eq: Equipment, danger: number): number {
   const s = heroStats(level, eq);
@@ -232,7 +323,7 @@ export function power(level: number, eq: Equipment, danger: number): number {
   const ehp = (s.maxLife + s.regen * 8) / (1 - s.armour / (s.armour + 5 * hit));
   const avg = (s.damageMin + s.damageMax) / 2;
   const spells = (avg * (SPELLS.meteor.mult / SPELLS.meteor.cooldown) * 2 + (avg * SPELLS.frost.mult) / SPELLS.frost.cooldown * 2) * (1 + s.spell);
-  return (s.dps + spells) * ehp;
+  return (s.dps * (COMBO_AOE[eq.weapon?.base ?? 'fists'] ?? 1) + spells) * ehp;
 }
 
 export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boolean } = {}): GameState {
@@ -253,14 +344,23 @@ export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boo
     hurt: 9,
     hurtDir: 0,
     equipment: {},
+    combo: 0,
+    swing: 0,
+    comboIdle: 9,
+    iframe: 0,
+    mode: 'walk',
+    idle: 0,
   };
   const s: GameState = {
-    version: 4,
+    version: 5,
     rng: seed | 0,
     time: 0,
     hero,
     enemies: [],
     pending: [],
+    shots: [],
+    hazards: [],
+    encounter: 'pack',
     nextId: 1,
     danger: 1,
     zone: 0,
@@ -307,7 +407,7 @@ export const inBossFight = (s: GameState): boolean => s.stage > STAGE.perZone;
 export function stageLevel(zone: number, stage: number): number {
   return 1 + zone * STAGE.levelPerZone + Math.min(stage, STAGE.perZone) - 1 + (stage > STAGE.perZone ? 1 : 0);
 }
-const radiusOf = (e: Enemy): number => e.boss?.radius ?? MONSTER_BY_ID[e.type].radius;
+export const radiusOf = (e: Enemy): number => e.boss?.radius ?? MONSTER_BY_ID[e.type].radius;
 
 function setStage(s: GameState, zone: number, stage: number, events: GameEvent[]): void {
   s.zone = zone;
@@ -322,30 +422,66 @@ function setStage(s: GameState, zone: number, stage: number, events: GameEvent[]
   events.push({ kind: 'stage', zone, stage });
 }
 
-function makeEnemy(s: GameState, type: MonsterShape, level: number, x: number, z: number, o: { champion?: boolean; add?: boolean; age?: number } = {}): Enemy {
+interface SpawnOpts {
+  champion?: boolean;
+  affix?: EliteAffix;
+  add?: boolean;
+  swarm?: boolean;
+  age?: number;
+  slot?: number;
+}
+
+export function makeEnemy(s: GameState, type: MonsterShape, level: number, x: number, z: number, o: SpawnOpts = {}): Enemy {
   const t = MONSTER_BY_ID[type];
   const champion = o.champion ?? false;
-  const life = curve(M.life, level) * t.life * (champion ? M.champion.life : 1);
+  const sw = o.swarm ?? false;
+  let life = curve(M.life, level) * t.life * (champion ? M.champion.life : 1) * (sw ? SWARM.life : 1);
+  let armour = curve(M.armour, level);
+  let moveSpeed = t.moveSpeed;
+  let attackSpeed = t.attackSpeed;
+  if (o.affix === 'armored') {
+    life *= ELITE_FX.armored.life;
+    armour *= ELITE_FX.armored.armour;
+  }
+  if (o.affix === 'fast') {
+    moveSpeed *= ELITE_FX.fast.move;
+    attackSpeed *= ELITE_FX.fast.aspd;
+  }
   return {
     id: s.nextId++,
     type,
+    role: t.role,
     level,
     champion,
+    ...(o.affix ? { affix: o.affix } : {}),
+    ...(sw ? { swarm: true } : {}),
+    worth: sw ? SWARM.worth : 1,
     life,
     maxLife: life,
-    damage: curve(M.damage, level) * t.damage * (champion ? M.champion.damage : 1),
-    attackSpeed: t.attackSpeed,
-    armour: curve(M.armour, level),
-    moveSpeed: t.moveSpeed,
+    damage: curve(M.damage, level) * t.damage * (champion ? M.champion.damage : 1) * (sw ? SWARM.damage : 1),
+    attackSpeed,
+    armour,
+    moveSpeed,
     x,
     z,
     facing: Math.atan2(s.hero.x - x, s.hero.z - z),
-    attackTimer: rand(s) / t.attackSpeed,
+    attackTimer: rand(s) / attackSpeed,
     engaged: false,
     hurt: 9,
     age: o.age ?? 0,
     chill: 0,
     dead: 0,
+    stun: 0,
+    fear: 0,
+    shock: 0,
+    kx: 0,
+    kz: 0,
+    slot: o.slot ?? Math.atan2(x - s.hero.x, z - s.hero.z),
+    act: '',
+    actT: 0,
+    dx: 0,
+    dz: 0,
+    cd: range(s, 0.5, 2),
     ...(o.add ? { add: true } : {}),
   };
 }
@@ -359,23 +495,110 @@ function pickMonster(s: GameState, pool: [MonsterShape, number][]): MonsterShape
   for (const [id, w] of ok) if ((r -= w) <= 0) return id;
   return ok[ok.length - 1][0];
 }
+const pickOf = (s: GameState, list: MonsterShape[]): MonsterShape => pickMonster(s, list.map((id) => [id, 1]));
 
-function spawnPack(s: GameState, events: GameEvent[]): void {
+const AFFIXES: EliteAffix[] = ['fast', 'armored', 'explosive', 'vampiric'];
+
+/** Which fight comes next: weighted by the stage's danger (the first stage of the road: packs only). */
+function pickEncounter(s: GameState): EncounterType {
+  const ok = ENCOUNTERS.filter((e) => e.minDanger <= s.danger);
+  let r = rand(s) * ok.reduce((a, e) => a + e.weight, 0);
+  for (const e of ok) if ((r -= e.weight) <= 0) return e.type;
+  return 'pack';
+}
+
+/** Point at distance r from the hero in direction a. */
+const around = (s: GameState, a: number, r: number): [number, number] => [s.hero.x + Math.sin(a) * r, s.hero.z + Math.cos(a) * r];
+
+function spawnPack(s: GameState, count: number, a0: number, spread: number, champIndex: number): void {
   const pool = zoneDef(s.zone).pool;
-  const extra = Math.floor((s.danger - 1) / W.packGrowth);
-  const count = int(s, W.packMin, W.packMax) + extra;
-  const champIndex = s.danger >= M.championMinDanger && chance(s, M.championChance) ? int(s, 0, count - 1) : -1;
-  const a0 = rand(s) * Math.PI * 2;
-  // Packs of one kind are more readable; mix in a second kind sometimes.
   const main = pickMonster(s, pool);
   for (let i = 0; i < count; i++) {
     const t = chance(s, 0.65) ? main : pickMonster(s, pool);
-    // From all sides: spread evenly around the hero, with jitter
-    const a = a0 + (i / count) * Math.PI * 2 + range(s, -0.4, 0.4);
-    const r = range(s, W.spawnRadius[0], W.spawnRadius[1]);
-    s.enemies.push(makeEnemy(s, t, s.danger, s.hero.x + Math.sin(a) * r, s.hero.z + Math.cos(a) * r, { champion: i === champIndex, age: -i * 0.15 }));
+    const a = a0 + (i / count) * spread + range(s, -0.4, 0.4);
+    const [x, z] = around(s, a, range(s, W.spawnRadius[0], W.spawnRadius[1]));
+    const champ = i === champIndex;
+    s.enemies.push(makeEnemy(s, t, s.danger, x, z, { champion: champ, affix: champ ? AFFIXES[int(s, 0, 3)] : undefined, age: -i * 0.15 }));
   }
-  events.push({ kind: 'spawn', count, champion: champIndex >= 0 });
+}
+
+/** A horde: weak, fast creatures run in from 1–3 sides in visible columns and spread around the hero. */
+function spawnSwarm(s: GameState, count: number): number[] {
+  const z = zoneDef(s.zone);
+  const type = pickOf(s, z.swarm);
+  const streams = int(s, 1, 3);
+  const a0 = rand(s) * Math.PI * 2;
+  const dirs = Array.from({ length: streams }, (_, k) => a0 + (k / streams) * Math.PI * 2 + range(s, -0.5, 0.5));
+  const slot0 = rand(s) * Math.PI * 2;
+  for (let i = 0; i < count; i++) {
+    const k = i % streams;
+    const row = Math.floor(i / streams);
+    const a = dirs[k] + range(s, -0.22, 0.22);
+    const [x, zz] = around(s, a, range(s, SWARM.spawn[0], SWARM.spawn[1]) + row * 0.45);
+    const slot = slot0 + (i / count) * Math.PI * 2;
+    s.enemies.push(makeEnemy(s, chance(s, 0.85) ? type : pickOf(s, z.swarm), s.danger, x, zz, { swarm: true, age: M.emerge, slot }));
+  }
+  return dirs;
+}
+
+function spawnRanged(s: GameState, count: number, a0: number): void {
+  const z = zoneDef(s.zone);
+  const list = z.ranged.filter((id) => MONSTER_BY_ID[id].minLevel <= s.danger);
+  const pool = list.length ? list : (['archer'] as MonsterShape[]);
+  for (let i = 0; i < count; i++) {
+    const a = a0 + (i - (count - 1) / 2) * 0.45 + range(s, -0.1, 0.1);
+    const [x, zz] = around(s, a, range(s, 8.5, 10));
+    s.enemies.push(makeEnemy(s, pickOf(s, pool), s.danger, x, zz, { age: -i * 0.2 }));
+  }
+}
+
+/** Next fight: a pack, a horde, an elite with escort, shooters, chargers or a mixed wave. */
+export function spawnEncounter(s: GameState, events: GameEvent[], forced?: EncounterType): void {
+  const type = forced ?? pickEncounter(s);
+  const before = s.enemies.length;
+  const extra = Math.floor((s.danger - 1) / W.packGrowth);
+  const a0 = rand(s) * Math.PI * 2;
+  let dirs = [a0];
+  let title = ENCOUNTERS.find((e) => e.type === type)!.title;
+  switch (type) {
+    case 'pack': {
+      const count = int(s, W.packMin, W.packMax) + extra;
+      const champIndex = s.danger >= M.championMinDanger && chance(s, M.championChance) ? int(s, 0, count - 1) : -1;
+      spawnPack(s, count, a0, Math.PI * 2, champIndex);
+      break;
+    }
+    case 'swarm':
+      dirs = spawnSwarm(s, Math.min(SWARM.max, Math.round(SWARM.base + SWARM.perLevel * s.danger)));
+      break;
+    case 'elite': {
+      const count = int(s, 2, 3) + extra;
+      spawnPack(s, count + 1, a0, Math.PI * 0.8, 0);
+      const champ = s.enemies[before];
+      title = `Elite: ${ELITE[champ.affix!].name}`;
+      break;
+    }
+    case 'ranged':
+      spawnRanged(s, int(s, 3, 4) + extra, a0);
+      spawnPack(s, int(s, 1, 2), a0 + Math.PI, Math.PI * 0.6, -1);
+      break;
+    case 'chargers': {
+      const n = int(s, 3, 4) + extra;
+      for (let i = 0; i < n; i++) {
+        const [x, z] = around(s, a0 + (i / n) * Math.PI * 1.2, range(s, 8, 9.5));
+        s.enemies.push(makeEnemy(s, 'wolf', s.danger, x, z, { age: -i * 0.15 }));
+      }
+      break;
+    }
+    case 'mixed':
+      spawnPack(s, 2 + extra, a0, Math.PI, -1);
+      spawnRanged(s, 2, a0 + Math.PI);
+      dirs = [a0, ...spawnSwarm(s, Math.min(SWARM.max, Math.round((SWARM.base + SWARM.perLevel * s.danger) * 0.6)))];
+      break;
+  }
+  s.encounter = type;
+  const count = s.enemies.length - before;
+  events.push({ kind: 'spawn', count, champion: s.enemies.slice(before).some((e) => e.champion) });
+  events.push({ kind: 'encounter', type, title, count, dirs });
 }
 
 /** The zone's boss waits ahead on the road. */
@@ -384,6 +607,7 @@ function spawnBoss(s: GameState, events: GameEvent[]): void {
   const level = s.danger;
   const x = s.hero.x + BOSS.ahead;
   const e = makeEnemy(s, def.shape, level, x, pathZ(x));
+  e.role = 'melee';
   e.life = e.maxLife = curve(M.life, level) * def.life;
   e.damage = curve(M.damage, level) * def.damage;
   e.attackSpeed = def.attackSpeed;
@@ -393,6 +617,7 @@ function spawnBoss(s: GameState, events: GameEvent[]): void {
   e.boss = { zone: s.zone, radius: def.radius, skillT: BOSS.skillEvery * 0.6, skillIdx: 0, act: '', actT: 0, dx: 0, dz: 0, hit: false };
   s.enemies.push(e);
   s.bossId = e.id;
+  s.encounter = 'pack';
   events.push({ kind: 'boss', id: e.id, name: def.name, zone: s.zone });
 }
 
@@ -407,14 +632,27 @@ function summonAdds(s: GameState, boss: Enemy, events: GameEvent[]): void {
   events.push({ kind: 'spawn', count: n, champion: false });
 }
 
-/** Damage the hero; returns true if he died. */
-function hurtHero(s: GameState, raw: number, from: Enemy, armour: number, events: GameEvent[]): boolean {
+/** Where a hit came from (an enemy, a projectile or a ground blast). */
+type Source = { id: number; x: number; z: number };
+
+/** Damage the hero; returns true if he died. Dodge rolls (i-frames) avoid it. */
+export function hurtHero(s: GameState, raw: number, from: Source, armour: number, events: GameEvent[]): boolean {
   const h = s.hero;
+  if (h.respawn > 0) return false;
+  if (h.iframe > 0) {
+    events.push({ kind: 'dodged', x: h.x, z: h.z });
+    return false;
+  }
   const amount = Math.max(1, Math.round(mitigate(raw, armour)));
   h.life -= amount;
   h.hurt = 0;
   h.hurtDir = Math.atan2(h.x - from.x, h.z - from.z);
   events.push({ kind: 'hit', target: 'hero', amount, crit: false, from: from.id });
+  const e = from as Partial<Enemy>;
+  if (e.affix === 'vampiric' && e.dead === 0 && e.life !== undefined) {
+    const self = e as Enemy;
+    self.life = Math.min(self.maxLife, self.life + amount * ELITE_FX.vampiric.leech * 3);
+  }
   if (h.life > 0) return false;
   h.life = 0;
   h.respawn = H.respawnTime;
@@ -424,10 +662,6 @@ function hurtHero(s: GameState, raw: number, from: Enemy, armour: number, events
   return true;
 }
 
-/**
- * Boss special attacks: slam (telegraphed area hit), summon (adds), charge (wind up, dash).
- * Returns true while the boss is busy (no walking / normal attacks this tick).
- */
 function bossTick(s: GameState, e: Enemy, slow: number, armour: number, events: GameEvent[]): boolean {
   const b = e.boss!;
   const h = s.hero;
@@ -458,7 +692,7 @@ function bossTick(s: GameState, e: Enemy, slow: number, armour: number, events: 
     if (b.actT > 0) return true;
     b.act = '';
     events.push({ kind: 'slam', id: e.id, x: e.x, z: e.z, radius: BOSS.slam.radius });
-    if (d <= BOSS.slam.radius + H.radius) hurtHero(s, e.damage * BOSS.slam.mult * range(s, 0.9, 1.1), e, armour, events);
+    if (d <= BOSS.slam.radius + H.radius * 0.5) hurtHero(s, e.damage * BOSS.slam.mult * range(s, 0.9, 1.1), e, armour, events);
     return true;
   }
   // Charge: aim during the wind-up, then dash in a straight line
@@ -478,8 +712,6 @@ function bossTick(s: GameState, e: Enemy, slow: number, armour: number, events: 
   } else if (b.actT < -BOSS.charge.time) b.act = '';
   return true;
 }
-
-/** Switch to a new equipment set (no bag handling). Gained max life is added, lost max life clamps. */
 function wear(s: GameState, next: Equipment): void {
   const h = s.hero;
   const before = heroStats(h.level, h.equipment).maxLife;
@@ -487,16 +719,12 @@ function wear(s: GameState, next: Equipment): void {
   const after = heroStats(h.level, h.equipment).maxLife;
   h.life = Math.min(after, h.life + Math.max(0, after - before));
 }
-
-/** The equipment if `item` were worn in `slot` (a two-handed weapon pushes the offhand out and vice versa). */
 export function withItem(eq: Equipment, slot: Slot, item: Item): Equipment {
   const out: Equipment = { ...eq, [slot]: item };
   if (slot === 'weapon' && isTwoHanded(item)) delete out.offhand;
   if (slot === 'offhand' && isTwoHanded(eq.weapon)) delete out.weapon;
   return out;
 }
-
-/** Best slot for an item and the power ratio it gives there (> 1 = upgrade). */
 export function upgrade(s: GameState, item: Item): { slot: Slot; ratio: number } {
   const h = s.hero;
   const base = power(h.level, h.equipment, s.danger);
@@ -508,7 +736,6 @@ export function upgrade(s: GameState, item: Item): { slot: Slot; ratio: number }
   }
   return best;
 }
-
 function scrap(s: GameState, items: Item[]): { gold: number; shards: number } {
   let gold = 0;
   let shards = 0;
@@ -521,10 +748,9 @@ function scrap(s: GameState, items: Item[]): { gold: number; shards: number } {
   s.shards += shards;
   return { gold, shards };
 }
-
 function dropLoot(s: GameState, e: Enemy, events: GameEvent[]): void {
   if (e.add) return;
-  const n = e.boss ? BOSS.drops : e.champion ? BALANCE.loot.championDrops : chance(s, BALANCE.loot.dropChance) ? 1 : 0;
+  const n = e.boss ? BOSS.drops : e.champion ? BALANCE.loot.championDrops : chance(s, BALANCE.loot.dropChance * (e.swarm ? SWARM.lootChance : 1)) ? 1 : 0;
   for (let i = 0; i < n; i++) {
     // Bosses: guaranteed rare or better, a fair chance for a unique
     const rarity = e.boss ? (chance(s, BOSS.uniqueChance) ? 3 : (Math.max(2, rollRarity(s, e.level, true)) as 2 | 3)) : rollRarity(s, e.level, e.champion);
@@ -573,7 +799,6 @@ function dropLoot(s: GameState, e: Enemy, events: GameEvent[]): void {
   }
 }
 
-/** Apply a player command from the equipment menu. Returns events (equip changes, salvage, refusals). */
 export function command(s: GameState, c: Command): GameEvent[] {
   const h = s.hero;
   const events: GameEvent[] = [];
@@ -631,18 +856,20 @@ export function command(s: GameState, c: Command): GameEvent[] {
   }
 }
 
-function killEnemy(s: GameState, e: Enemy, events: GameEvent[]): void {
+export function killEnemy(s: GameState, e: Enemy, events: GameEvent[]): void {
   const t = MONSTER_BY_ID[e.type];
   e.dead = 1e-6;
   e.life = 0;
-  const xp = Math.round(curve(M.xp, e.level) * t.xp * (e.boss ? BOSS.xp : e.champion ? M.champion.xp : 1));
-  const gold = chance(s, e.champion || e.boss ? 1 : W.goldDropChance)
+  const xp = Math.round(curve(M.xp, e.level) * t.xp * (e.boss ? BOSS.xp : e.champion ? M.champion.xp : 1) * (e.swarm ? SWARM.xp : 1));
+  const gold = chance(s, e.champion || e.boss ? 1 : W.goldDropChance * (e.swarm ? 0.4 : 1))
     ? Math.max(1, Math.round(curve(M.gold, e.level) * t.gold * range(s, 0.6, 1.4) * (e.boss ? BOSS.gold : e.champion ? M.champion.gold : 1)))
     : 0;
   s.kills++;
   s.gold += gold;
   events.push({ kind: 'kill', id: e.id, xp, gold, x: e.x, z: e.z });
   if (s.loot) dropLoot(s, e, events);
+  // Explosive champions go off a moment after death
+  if (e.affix === 'explosive') addHazard(s, 'blast', e.x, e.z, ELITE_FX.explosive.radius, ELITE_FX.explosive.delay, e.damage * ELITE_FX.explosive.mult, e.id, events);
 
   const h = s.hero;
   h.xp += xp;
@@ -672,29 +899,48 @@ function killEnemy(s: GameState, e: Enemy, events: GameEvent[]): void {
     // Walk into the new biome before the first pack
     s.travel = 0;
     s.nextGap = BOSS.nextZoneAhead;
-  } else if (!e.add && !inBossFight(s) && ++s.stageKills >= STAGE.kills) {
-    if (s.stage < STAGE.perZone || s.autoBoss) setStage(s, s.zone, s.stage + 1, events);
-    else {
-      // Farming the last stage: start it over
-      s.stageKills = 0;
-      events.push({ kind: 'stage', zone: s.zone, stage: s.stage });
+    s.hazards = [];
+    s.shots = s.shots.filter((x) => x.hero);
+  } else if (!e.add && !inBossFight(s)) {
+    s.stageKills = Math.round((s.stageKills + e.worth) * 100) / 100;
+    if (s.stageKills >= STAGE.kills - 1e-6) {
+      if (s.stage < STAGE.perZone || s.autoBoss) setStage(s, s.zone, s.stage + 1, events);
+      else {
+        // Farming the last stage: start it over
+        s.stageKills = 0;
+        events.push({ kind: 'stage', zone: s.zone, stage: s.stage });
+      }
     }
   }
 }
 
-function damageEnemy(s: GameState, e: Enemy, raw: number, crit: boolean, events: GameEvent[], spell?: SpellId): void {
+/** Hurt an enemy (armour applies). Knockback / stun are applied by the caller. */
+export function damageEnemy(s: GameState, e: Enemy, raw: number, crit: boolean, events: GameEvent[], spell?: SpellId): void {
+  if (e.dead > 0) return;
   const amount = Math.max(1, Math.round(mitigate(raw, e.armour)));
   e.life -= amount;
   e.hurt = 0;
-  events.push({ kind: 'hit', target: e.id, amount, crit, spell });
+  events.push({ kind: 'hit', target: e.id, amount, crit, spell, x: e.x, z: e.z });
   if (e.life <= 0) killEnemy(s, e, events);
 }
 
-const dist = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
+/** Push an enemy away from (fx, fz) with an impulse (m/s); bruisers and bosses stand firm. */
+export function knock(e: Enemy, fx: number, fz: number, impulse: number): void {
+  if (e.dead > 0 || impulse <= 0) return;
+  const k = impulse * (e.boss ? 0.1 : ROLES.knock[e.role]) * (e.champion ? 0.6 : 1);
+  const dx = e.x - fx;
+  const dz = e.z - fz;
+  const len = Math.hypot(dx, dz) || 1;
+  e.kx += (dx / len) * k;
+  e.kz += (dz / len) * k;
+}
 
-function castSpells(s: GameState, alive: Enemy[], stats: HeroStats, events: GameEvent[]): void {
+export const dist = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
+
+/** Hero spells (meteor, frost nova) – automatic, unlocked by level. */
+export function castSpells(s: GameState, alive: Enemy[], stats: HeroStats, events: GameEvent[]): boolean {
   const h = s.hero;
-  if (h.castTimer < 0.6) return;
+  if (h.castTimer < 0.6) return false;
   const avg = (stats.damageMin + stats.damageMax) / 2;
   const ready = alive.filter((e) => e.age >= M.emerge);
   // Frost nova: when crowded
@@ -711,7 +957,7 @@ function castSpells(s: GameState, alive: Enemy[], stats: HeroStats, events: Game
         e.chill = H.chill.time;
         damageEnemy(s, e, avg * fr.mult * (1 + stats.spell) * range(s, 0.9, 1.1), false, events, 'frost');
       }
-      return;
+      return true;
     }
   }
   // Meteor: onto the densest group
@@ -734,11 +980,13 @@ function castSpells(s: GameState, alive: Enemy[], stats: HeroStats, events: Game
       h.facing = Math.atan2(best.x - h.x, best.z - h.z);
       s.pending.push({ spell: 'meteor', x: best.x, z: best.z, t: me.delay, damage: avg * me.mult * (1 + stats.spell) });
       events.push({ kind: 'cast', spell: 'meteor', x: best.x, z: best.z });
+      return true;
     }
   }
+  return false;
 }
 
-function moveToward(o: { x: number; z: number }, tx: number, tz: number, d: number): number {
+export function moveToward(o: { x: number; z: number }, tx: number, tz: number, d: number): number {
   const dx = tx - o.x;
   const dz = tz - o.z;
   const len = Math.hypot(dx, dz);
@@ -747,6 +995,220 @@ function moveToward(o: { x: number; z: number }, tx: number, tz: number, d: numb
   o.x += dx * k;
   o.z += dz * k;
   return len * k;
+}
+
+// ------------------------------------------------------------------ projectiles + ground attacks
+
+export function addShot(s: GameState, o: Omit<Shot, 'id' | 'age' | 'hit'>, events: GameEvent[]): Shot {
+  const shot: Shot = { id: s.nextId++, age: 0, hit: [], ...o };
+  s.shots.push(shot);
+  events.push({ kind: 'shoot', id: shot.id, from: o.from, hero: o.hero, shotKind: o.kind, x: o.x, z: o.z });
+  return shot;
+}
+
+export function addHazard(s: GameState, kind: Hazard['kind'], x: number, z: number, r: number, delay: number, damage: number, from: number, events: GameEvent[]): void {
+  const hz: Hazard = { id: s.nextId++, kind, x, z, r, t: delay, delay, damage, from };
+  s.hazards.push(hz);
+  events.push({ kind: 'hazard', id: hz.id, hazard: kind, x, z, radius: r, delay });
+}
+
+/** Distance from point (px, pz) to the segment a→b. */
+export function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const l2 = vx * vx + vz * vz;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / l2)) : 0;
+  return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
+}
+
+function shotsTick(s: GameState, stats: HeroStats, events: GameEvent[]): void {
+  const dt = BALANCE.tick;
+  const h = s.hero;
+  for (const p of s.shots) {
+    const ax = p.x;
+    const az = p.z;
+    p.x += p.dx * p.speed * dt;
+    p.z += p.dz * p.speed * dt;
+    p.t -= dt;
+    p.age += dt;
+    if (p.hero) {
+      for (const e of s.enemies) {
+        if (p.pierce < 0) break;
+        if (e.dead > 0 || e.age < 0 || p.hit.includes(e.id)) continue;
+        if (segDist(e.x, e.z, ax, az, p.x, p.z) > p.r + radiusOf(e)) continue;
+        p.hit.push(e.id);
+        p.pierce--;
+        const crit = p.crit || (e.shock > 0 && chance(s, 0.25));
+        damageEnemy(s, e, p.damage * (crit && !p.crit ? stats.critMulti : 1), crit, events);
+        knock(e, ax, az, p.knock);
+      }
+      if (p.pierce < 0) p.t = 0;
+    } else if (h.respawn <= 0 && segDist(h.x, h.z, ax, az, p.x, p.z) <= p.r + H.radius) {
+      p.t = 0;
+      if (h.iframe > 0) events.push({ kind: 'dodged', x: h.x, z: h.z });
+      else hurtHero(s, p.damage, { id: p.from, x: ax, z: az }, stats.armour, events);
+    }
+  }
+  s.shots = s.shots.filter((p) => p.t > 0);
+}
+
+function hazardsTick(s: GameState, stats: HeroStats, events: GameEvent[]): void {
+  const h = s.hero;
+  for (const hz of s.hazards) {
+    hz.t -= BALANCE.tick;
+    if (hz.t > 0) continue;
+    events.push({ kind: 'blast', hazard: hz.kind, x: hz.x, z: hz.z, radius: hz.r });
+    if (dist(h.x, h.z, hz.x, hz.z) <= hz.r + H.radius * 0.5) hurtHero(s, hz.damage * range(s, 0.9, 1.1), hz, stats.armour, events);
+  }
+  s.hazards = s.hazards.filter((hz) => hz.t > 0);
+}
+
+// ------------------------------------------------------------------ monsters
+
+/** Walk an enemy toward a point (stops `stop` short of it); returns the distance left. */
+function approach(e: Enemy, tx: number, tz: number, stop: number, speed: number): number {
+  const d = dist(e.x, e.z, tx, tz);
+  if (d > stop) moveToward(e, tx, tz, Math.min(d - stop, speed * BALANCE.tick));
+  return d;
+}
+
+/** Role behaviour of one monster this tick. Returns true when the hero died. */
+function enemyTick(s: GameState, e: Enemy, alive: Enemy[], stats: HeroStats, events: GameEvent[]): boolean {
+  const dt = BALANCE.tick;
+  const h = s.hero;
+  const rad = radiusOf(e);
+  const slow = e.chill > 0 ? H.chill.slow : 1;
+  // Knockback slides first (also while stunned)
+  if (Math.abs(e.kx) + Math.abs(e.kz) > 0.05) {
+    e.x += e.kx * dt;
+    e.z += e.kz * dt;
+    const f = Math.pow(0.02, dt);
+    e.kx *= f;
+    e.kz *= f;
+  } else e.kx = e.kz = 0;
+  if (e.stun > 0) {
+    e.stun -= dt;
+    e.engaged = false;
+    e.act = '';
+    return false;
+  }
+  if (e.boss && bossTick(s, e, slow, stats.armour, events)) return h.respawn > 0;
+  const d = dist(e.x, e.z, h.x, h.z);
+  const speed = e.moveSpeed * slow;
+  e.cd -= dt * slow;
+  if (e.fear > 0) {
+    // Run away from the hero
+    e.fear -= dt;
+    e.act = '';
+    e.engaged = false;
+    e.facing = Math.atan2(e.x - h.x, e.z - h.z);
+    moveToward(e, e.x + Math.sin(e.facing) * 3, e.z + Math.cos(e.facing) * 3, speed * 0.8 * dt);
+    return false;
+  }
+  e.facing = Math.atan2(h.x - e.x, h.z - e.z);
+  const stop = H.radius + rad + 0.25;
+  e.attackTimer += dt * slow;
+
+  switch (e.role) {
+    case 'ranged':
+    case 'caster': {
+      const R = e.role === 'ranged' ? ROLES.ranged : ROLES.caster;
+      if (e.act === 'aim') {
+        e.actT -= dt * slow;
+        if (e.actT > 0) return false;
+        e.act = '';
+        e.attackTimer = 0;
+        if (e.role === 'ranged') {
+          const len = d || 1;
+          addShot(s, { hero: false, kind: 'arrow', x: e.x, z: e.z, dx: (h.x - e.x) / len, dz: (h.z - e.z) / len, speed: ROLES.ranged.shotSpeed, t: ROLES.ranged.shotLife, damage: e.damage * range(s, 0.85, 1.15), r: ROLES.ranged.shotRadius, pierce: 0, crit: false, from: e.id, knock: 0 }, events);
+        } else addHazard(s, 'fire', h.x, h.z, ROLES.caster.radius, ROLES.caster.delay, e.damage, e.id, events);
+        return false;
+      }
+      // Keep the distance: close in when far, back off when the hero comes near
+      if (d > R.far) approach(e, h.x, h.z, R.far - 0.3, speed);
+      else if (d < R.near) moveToward(e, e.x - (h.x - e.x), e.z - (h.z - e.z), speed * 0.85 * dt);
+      if (d <= R.reach && e.attackTimer >= 1 / e.attackSpeed && e.age >= M.emerge + 0.3) {
+        e.act = 'aim';
+        e.actT = e.role === 'ranged' ? ROLES.ranged.aim : 0.6;
+        events.push({ kind: 'aim', id: e.id, role: e.role });
+      }
+      e.engaged = false;
+      return false;
+    }
+    case 'charger': {
+      const C = ROLES.charger;
+      if (e.act === 'wind') {
+        e.actT -= dt * slow;
+        e.dx = (h.x - e.x) / (d || 1);
+        e.dz = (h.z - e.z) / (d || 1);
+        if (e.actT <= 0) {
+          e.act = 'leap';
+          e.actT = C.time;
+        }
+        return false;
+      }
+      if (e.act === 'leap') {
+        e.actT -= dt;
+        e.x += e.dx * C.speed * dt * slow;
+        e.z += e.dz * C.speed * dt * slow;
+        e.facing = Math.atan2(e.dx, e.dz);
+        if (dist(e.x, e.z, h.x, h.z) <= H.radius + rad + 0.25) {
+          e.act = '';
+          e.cd = C.cooldown;
+          e.attackTimer = 0;
+          return hurtHero(s, e.damage * C.mult * range(s, 0.9, 1.1), e, stats.armour, events);
+        }
+        if (e.actT <= 0) {
+          e.act = '';
+          e.cd = C.cooldown;
+        }
+        return false;
+      }
+      if (e.cd <= 0 && d >= C.min && d <= C.max) {
+        e.act = 'wind';
+        e.actT = C.wind;
+        events.push({ kind: 'leap', id: e.id, x: e.x, z: e.z, dx: (h.x - e.x) / d, dz: (h.z - e.z) / d });
+        return false;
+      }
+      approach(e, h.x, h.z, stop, speed);
+      break;
+    }
+    case 'swarm': {
+      // Run to its own place on the ring around the hero: the horde flanks and surrounds
+      const ring = stop + 0.1;
+      const tx = h.x + Math.sin(e.slot) * ring;
+      const tz = h.z + Math.cos(e.slot) * ring;
+      if (d > ring + 2.5) approach(e, (tx + h.x) / 2, (tz + h.z) / 2, 0, speed);
+      else approach(e, tx, tz, 0.05, speed);
+      // Never stand inside the hero
+      if (dist(e.x, e.z, h.x, h.z) < stop - 0.1) moveToward(e, e.x + (e.x - h.x), e.z + (e.z - h.z), 0.05);
+      break;
+    }
+    default:
+      approach(e, h.x, h.z, stop, speed);
+  }
+
+  // Crowd separation (bosses aren't pushed around; they push the others twice as hard)
+  if (!e.boss) {
+    for (const o of alive) {
+      if (o === e || o.age < M.emerge || o.dead > 0) continue;
+      const min = (rad + radiusOf(o)) * (e.swarm && o.swarm ? 0.85 : 1);
+      const dx = e.x - o.x;
+      if (dx > min || dx < -min) continue;
+      const dd = dist(e.x, e.z, o.x, o.z);
+      if (dd < min && dd > 1e-4) {
+        const push = ((min - dd) / dd) * (o.boss ? 1 : 0.5);
+        e.x += (e.x - o.x) * push;
+        e.z += (e.z - o.z) * push;
+      }
+    }
+  }
+  e.engaged = dist(e.x, e.z, h.x, h.z) <= M.range + rad * 0.5;
+  if (e.engaged && e.attackTimer >= 1 / e.attackSpeed) {
+    e.attackTimer = 0;
+    return hurtHero(s, e.damage * range(s, 0.85, 1.15), e, stats.armour, events);
+  }
+  return false;
 }
 
 /** Advance one fixed tick. Returns what happened (for floating numbers, effects, log). */
@@ -760,12 +1222,14 @@ export function step(s: GameState): GameEvent[] {
   h.castTimer += dt;
   h.cooldowns.meteor -= dt;
   h.cooldowns.frost -= dt;
+  if (h.iframe > 0) h.iframe -= dt;
 
   // Corpses shatter and vanish.
   for (const e of s.enemies) {
     e.hurt += dt;
     e.age += dt;
     if (e.chill > 0) e.chill -= dt;
+    if (e.shock > 0) e.shock -= dt;
     if (e.dead > 0) e.dead += dt;
   }
   s.enemies = s.enemies.filter((e) => e.dead === 0 || e.dead < CORPSE_TIME);
@@ -779,6 +1243,8 @@ export function step(s: GameState): GameEvent[] {
       h.life = stats.maxLife;
       s.enemies = [];
       s.pending = [];
+      s.shots = [];
+      s.hazards = [];
       s.bossId = 0;
       // Defeat: back to the last stage (boss) or one stage back (never into the previous biome)
       setStage(s, s.zone, inBossFight(s) ? STAGE.perZone : Math.max(1, s.stage - 1), events);
@@ -796,101 +1262,38 @@ export function step(s: GameState): GameEvent[] {
     const sp = SPELLS[p.spell];
     events.push({ kind: 'impact', spell: p.spell, x: p.x, z: p.z, radius: sp.radius });
     for (const e of s.enemies) {
-      if (e.dead === 0 && e.age >= 0 && dist(e.x, e.z, p.x, p.z) <= sp.radius) damageEnemy(s, e, p.damage * range(s, 0.9, 1.1), false, events, p.spell);
+      if (e.dead === 0 && e.age >= 0 && dist(e.x, e.z, p.x, p.z) <= sp.radius) {
+        damageEnemy(s, e, p.damage * range(s, 0.9, 1.1), false, events, p.spell);
+        knock(e, p.x, p.z, 3);
+      }
     }
   }
   s.pending = s.pending.filter((p) => p.t > 0);
+  hazardsTick(s, stats, events);
+  if (h.respawn > 0) return events;
+  shotsTick(s, stats, events);
+  if (h.respawn > 0) return events;
 
   let alive = s.enemies.filter((e) => e.dead === 0);
 
-  // Spawning: next pack once the hero has walked far enough since the last fight.
-  if (alive.length === 0 && s.travel >= s.nextGap) {
+  // Spawning: next fight once the hero has walked far enough since the last one.
+  if (alive.length === 0 && s.travel >= s.nextGap && !s.hazards.length) {
     if (inBossFight(s)) spawnBoss(s, events);
-    else spawnPack(s, events);
+    else spawnEncounter(s, events);
     s.travel = 0;
     s.nextGap = range(s, W.gapMin, W.gapMax);
     alive = s.enemies.filter((e) => e.dead === 0);
   }
 
-  castSpells(s, alive, stats, events);
-  alive = alive.filter((e) => e.dead === 0);
-
-  // Hero: target the nearest enemy, close in and fight; otherwise follow the road.
-  let target: Enemy | undefined;
-  let best = Infinity;
-  for (const e of alive) {
-    if (e.age < 0) continue;
-    const d = dist(e.x, e.z, h.x, h.z) - (e.id === h.target ? 0.5 : 0); // stick to the target a bit
-    if (d < best) {
-      best = d;
-      target = e;
-    }
-  }
-  h.target = target ? target.id : 0;
-  const casting = h.castTimer < SPELLS[h.castSpell || 'meteor'].castTime;
-  h.attackTimer += dt;
-  h.engaged = false;
-  let inCombat = false;
-  if (target) {
-    const d = dist(target.x, target.z, h.x, h.z);
-    if (!casting) h.facing = Math.atan2(target.x - h.x, target.z - h.z);
-    if (d <= H.range + radiusOf(target) * 0.5) {
-      h.engaged = true;
-      inCombat = true;
-      if (!casting && h.attackTimer >= 1 / stats.attackSpeed) {
-        h.attackTimer = 0;
-        const crit = chance(s, stats.critChance);
-        damageEnemy(s, target, range(s, stats.damageMin, stats.damageMax) * (crit ? stats.critMulti : 1), crit, events);
-      }
-    } else if (!casting) {
-      moveToward(h, target.x, target.z, stats.moveSpeed * dt);
-    }
-  } else if (!casting) {
-    // Walk along the winding road
-    const ax = h.x + 3;
-    const az = pathZ(ax);
-    const before = { x: h.x, z: h.z };
-    s.travel += moveToward(h, ax, az, stats.moveSpeed * dt);
-    h.facing = Math.atan2(h.x - before.x, h.z - before.z);
-  }
-  inCombat ||= alive.length > 0;
+  const inCombat = heroTick(s, alive, stats, events);
   h.life = Math.min(stats.maxLife, h.life + (stats.maxLife * (inCombat ? H.regenCombat : H.regenTravel) + stats.regen) * dt);
 
-  // Enemies: emerge, approach, surround (separation), attack in reach. Bosses use special attacks.
-  alive = alive.filter((e) => e.dead === 0);
+  // Enemies: emerge, then fight by role. Bosses use special attacks.
+  alive = s.enemies.filter((e) => e.dead === 0);
   for (const e of alive) {
-    if (e.age < M.emerge) continue;
-    const rad = radiusOf(e);
-    const slow = e.chill > 0 ? H.chill.slow : 1;
-    if (e.boss && bossTick(s, e, slow, stats.armour, events)) {
-      if (h.respawn > 0) break;
-      continue;
-    }
-    const d = dist(e.x, e.z, h.x, h.z);
-    e.facing = Math.atan2(h.x - e.x, h.z - e.z);
-    const stop = H.radius + rad + 0.25;
-    if (d > stop) moveToward(e, h.x, h.z, Math.min(d - stop, e.moveSpeed * slow * dt));
-    // Crowd separation (bosses aren't pushed around; they push the others twice as hard)
-    if (!e.boss) {
-      for (const o of alive) {
-        if (o === e || o.age < M.emerge) continue;
-        const min = rad + radiusOf(o);
-        const dd = dist(e.x, e.z, o.x, o.z);
-        if (dd < min && dd > 1e-4) {
-          const push = ((min - dd) / dd) * (o.boss ? 1 : 0.5);
-          e.x += (e.x - o.x) * push;
-          e.z += (e.z - o.z) * push;
-        }
-      }
-    }
-    e.attackTimer += dt * slow;
-    e.engaged = dist(e.x, e.z, h.x, h.z) <= M.range + rad * 0.5;
-    if (e.engaged && e.attackTimer >= 1 / e.attackSpeed) {
-      e.attackTimer = 0;
-      if (hurtHero(s, e.damage * range(s, 0.85, 1.15), e, stats.armour, events)) break;
-    }
+    if (e.age < M.emerge || e.dead > 0) continue;
+    if (enemyTick(s, e, alive, stats, events)) break;
   }
-
   return events;
 }
 
@@ -899,3 +1302,5 @@ export function simulate(s: GameState, seconds: number): void {
   const n = Math.round(seconds / BALANCE.tick);
   for (let i = 0; i < n; i++) step(s);
 }
+
+export { comboOf };

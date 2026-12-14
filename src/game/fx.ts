@@ -109,6 +109,13 @@ interface Meteor {
   t: number;
   dur: number;
 }
+interface Arc {
+  mesh: THREE.Mesh;
+  age: number;
+  life: number;
+  /** Spin speed (rad/s) for circular sweeps. */
+  spin: number;
+}
 interface Ring {
   mesh: THREE.Mesh;
   age: number;
@@ -135,8 +142,18 @@ export class Fx {
   slash = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.35, 12, 1, -1.1, 2.2), this.slashMat);
   slashPivot = new THREE.Group();
 
+  private arcs: Arc[] = [];
+  private arcGeo = new Map<string, THREE.BufferGeometry>();
+  /** Projectiles: thin solid boxes oriented along their flight (arrows, daggers), one draw call. */
+  shots = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.8, flatShading: true }), 128);
+
   constructor(private scene: THREE.Scene) {
     scene.add(this.solid.mesh, this.glow.mesh, this.flashLight);
+    this.shots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.shots.setColorAt(0, new THREE.Color());
+    this.shots.count = 0;
+    this.shots.frustumCulled = false;
+    scene.add(this.shots);
     this.slash.rotation.x = -Math.PI / 2;
     this.slash.layers.set(1);
     this.slashPivot.add(this.slash);
@@ -260,7 +277,137 @@ export class Fx {
     this.flash(x, y, z, '#ff9a60', 26);
   }
 
-  private ring(x: number, z: number, r: number, color: string, life: number, grow = false): void {
+  /**
+   * Weapon combo strike: a glowing arc matching the hit shape (cone = sector, circle = full sweep,
+   * line = thrust streak). Heavy finishers are brighter and leave dust.
+   */
+  strike(shape: string, x: number, y: number, z: number, facing: number, range: number, width: number, heavy: boolean, variant: number, ahead = 0): void {
+    const color = heavy ? '#ffe6b0' : '#f4efe0';
+    if (shape === 'line') {
+      const len = Math.max(0.6, range);
+      for (let i = 0; i < 6; i++) {
+        const k = (i + 0.5) / 6;
+        this.glow.add({ x: x + Math.sin(facing) * len * k, y: y + 0.95, z: z + Math.cos(facing) * len * k, sx: 0.035, sy: 0.035, sz: len / 6, rx: 0, ry: facing, rz: 0, spin: 0, mode: 3, life: 0.16 + k * 0.08, color: heavy ? '#d8c8ff' : '#e8e4d8' });
+      }
+      if (heavy) for (let i = 0; i < 10; i++) this.glow.add({ x: x + Math.sin(facing) * len * Math.random(), y: y + 0.6 + Math.random() * 0.6, z: z + Math.cos(facing) * len * Math.random(), vy: 0.3, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: rnd(0.3, 0.6), color: '#9a7aff' });
+      return;
+    }
+    const circle = shape === 'circle';
+    const theta = circle ? Math.PI * 2 : Math.min(Math.PI * 1.9, width);
+    const inner = Math.max(0.35, range * (circle ? 0.55 : 0.5));
+    const key = `${range.toFixed(2)}|${theta.toFixed(2)}`;
+    let geo = this.arcGeo.get(key);
+    if (!geo) {
+      geo = new THREE.RingGeometry(inner, range, circle ? 32 : 16, 1, -theta / 2, theta);
+      this.arcGeo.set(key, geo);
+    }
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: heavy ? 0.95 : 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mesh = new THREE.Mesh(geo, mat);
+    const pivotY = circle && ahead > 0 ? 0.15 : 0.9;
+    const cx = x + Math.sin(facing) * ahead;
+    const cz = z + Math.cos(facing) * ahead;
+    mesh.position.set(cx, (ahead > 0 ? groundHeight(cx, cz) : y) + pivotY, cz);
+    // Ring geometry lies in XY: lay it flat, then aim its centre angle along the facing
+    mesh.rotation.order = 'YXZ';
+    mesh.rotation.set(-Math.PI / 2 + (circle ? 0 : variant % 2 ? 0.25 : -0.25), facing - Math.PI / 2, 0);
+    mesh.layers.set(1);
+    this.scene.add(mesh);
+    this.arcs.push({ mesh, age: 0, life: heavy ? 0.3 : 0.18, spin: circle && !ahead ? 9 : 0 });
+    if (heavy && circle) {
+      // Dust kicked up around the sweep / slam
+      for (let i = 0; i < (ahead ? 26 : 14); i++) {
+        const a = Math.random() * 6.28;
+        const r = range * rnd(0.6, 1);
+        const px = cx + Math.sin(a) * r;
+        const pz = cz + Math.cos(a) * r;
+        this.solid.add({ x: px, y: groundHeight(px, pz) + 0.1, z: pz, vx: Math.sin(a) * rnd(1, 3), vy: rnd(1.5, 4), vz: Math.cos(a) * rnd(1, 3), sx: 0.07, sy: 0.07, sz: 0.07, life: rnd(0.6, 1.1), color: Math.random() < 0.5 ? '#4a3a28' : '#5a4a38' });
+      }
+      if (ahead) {
+        this.ring(cx, cz, range, '#ffcf8a', 0.35);
+        this.flash(cx, groundHeight(cx, cz), cz, '#ffb070', 12);
+      }
+    }
+  }
+
+  /** Ground fire / blast going off (telegraphed hazards). */
+  blast(kind: string, x: number, z: number, r: number): void {
+    const y = groundHeight(x, z);
+    const big = kind === 'blast';
+    for (let i = 0; i < (big ? 34 : 22); i++) {
+      const a = Math.random() * 6.28;
+      const k = rnd(0.5, big ? 4 : 2.5);
+      this.glow.add({ x: x + Math.sin(a) * r * 0.4 * Math.random(), y: y + 0.2, z: z + Math.cos(a) * r * 0.4 * Math.random(), vx: Math.sin(a) * k, vy: rnd(1.5, 4), vz: Math.cos(a) * k, sx: 0.035, sy: 0.035, sz: 0.035, mode: 0, grav: 4, life: rnd(0.5, 1.2), color: i % 3 ? '#e0602a' : '#f0b050' });
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * 6.28;
+      this.solid.add({ x: x + Math.sin(a) * 0.3, y: y + 0.2, z: z + Math.cos(a) * 0.3, vx: Math.sin(a) * rnd(1, 3), vy: rnd(2, 5), vz: Math.cos(a) * rnd(1, 3), sx: 0.09, sy: 0.09, sz: 0.09, life: rnd(1, 1.8), color: '#2a1a12' });
+    }
+    this.ring(x, z, r * 1.05, '#ff8a3a', 0.4);
+    this.flash(x, y, z, '#ff8040', big ? 30 : 16);
+  }
+
+  /** Telegraph of a monster special: a ring in the given colour that grows until it goes off. */
+  warn(x: number, z: number, r: number, delay: number, color: string): void {
+    this.ring(x, z, r, color, delay, true);
+  }
+
+  /** A charger's leap line: a dim red streak on the ground in the jump direction. */
+  leapLine(x: number, z: number, dx: number, dz: number, len: number, life: number): void {
+    for (let i = 0; i < 8; i++) {
+      const k = (i + 0.5) / 8;
+      const px = x + dx * len * k;
+      const pz = z + dz * len * k;
+      this.glow.add({ x: px, y: groundHeight(px, pz) + 0.06, z: pz, sx: 0.035, sy: 0.02, sz: len / 8 * 0.7, rx: 0, ry: Math.atan2(dx, dz), rz: 0, spin: 0, mode: 3, life, color: '#a02a1a' });
+    }
+  }
+
+  /** Dust columns where a horde comes running in. */
+  dust(x: number, z: number, dx: number, dz: number, n = 10): void {
+    for (let i = 0; i < n; i++) {
+      const k = Math.random() * 3;
+      const px = x + dx * k + rnd(-0.6, 0.6);
+      const pz = z + dz * k + rnd(-0.6, 0.6);
+      this.solid.add({ x: px, y: groundHeight(px, pz) + 0.1, z: pz, vx: -dx * rnd(0.5, 1.5), vy: rnd(0.8, 2.2), vz: -dz * rnd(0.5, 1.5), sx: 0.09, sy: 0.09, sz: 0.09, grav: 3, life: rnd(0.8, 1.6), color: Math.random() < 0.5 ? '#4a3e30' : '#3a3228' });
+    }
+  }
+
+  /** Small burst of sparks (hits, dodges). */
+  sparks(x: number, y: number, z: number, color: string, n = 6, speed = 2): void {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * 6.28;
+      this.glow.add({ x, y, z, vx: Math.sin(a) * rnd(0.5, speed), vy: rnd(0.5, speed), vz: Math.cos(a) * rnd(0.5, speed), sx: 0.035, sy: 0.035, sz: 0.035, mode: 0, grav: 6, life: rnd(0.25, 0.5), color });
+    }
+  }
+
+  private shotM = new THREE.Matrix4();
+  private shotQ = new THREE.Quaternion();
+  private shotE = new THREE.Euler(0, 0, 0, 'YXZ');
+  private shotC = new THREE.Color();
+  /** Draw the projectiles of this frame: list of [x, y, z, facing, kind]. Bolts leave glowing trails. */
+  projectiles(list: [number, number, number, number, string][]): void {
+    let n = 0;
+    for (const [x, y, z, f, kind] of list) {
+      if (kind === 'bolt') {
+        this.glow.add({ x, y, z, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, vy: 0.1, life: 0.25, color: '#7ab8ff' });
+        this.glow.add({ x: x + rnd(-0.06, 0.06), y: y + rnd(-0.06, 0.06), z: z + rnd(-0.06, 0.06), sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.18, color: '#c8e4ff' });
+        continue;
+      }
+      if (n >= 128) break;
+      this.shotE.set(0, f, 0);
+      this.shotQ.setFromEuler(this.shotE);
+      const arrow = kind === 'arrow';
+      this.shotM.compose(new THREE.Vector3(x, y, z), this.shotQ, new THREE.Vector3(arrow ? 0.04 : 0.08, arrow ? 0.04 : 0.025, arrow ? 0.6 : 0.3));
+      this.shots.setMatrixAt(n, this.shotM);
+      this.shots.setColorAt(n, this.shotC.set(arrow ? '#c8b088' : '#d8dee8'));
+      n++;
+      if (arrow && Math.random() < 0.5) this.glow.add({ x, y, z, sx: 0.03, sy: 0.03, sz: 0.03, mode: 2, life: 0.2, color: '#8a6a4a' });
+    }
+    this.shots.count = n;
+    this.shots.instanceMatrix.needsUpdate = true;
+    if (this.shots.instanceColor) this.shots.instanceColor.needsUpdate = true;
+  }
+
+  ring(x: number, z: number, r: number, color: string, life: number, grow = false): void {
     const mesh = new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(x, groundHeight(x, z) + 0.15, z);
@@ -269,7 +416,7 @@ export class Fx {
     this.rings.push({ mesh, age: 0, life, r, grow });
   }
 
-  private flash(x: number, y: number, z: number, color: string, peak: number): void {
+  flash(x: number, y: number, z: number, color: string, peak: number): void {
     this.flashLight.position.set(x, y + 1.5, z);
     this.flashLight.color.set(color);
     this.flashT = 0;
@@ -307,6 +454,19 @@ export class Fx {
         this.glow.add({ x: p.x + rnd(-0.2, 0.2), y: p.y + rnd(-0.2, 0.2), z: p.z + rnd(-0.2, 0.2), vx: rnd(-0.3, 0.3), vy: rnd(0, 0.6), vz: rnd(-0.3, 0.3), sx: 0.12, sy: 0.12, sz: 0.12, mode: 2, life: rnd(0.25, 0.5), color: i ? '#ff7a2a' : '#ffd36a' });
       }
       if (m.t > m.dur + 0.3) this.removeMeteor(m);
+    }
+    for (let i = this.arcs.length - 1; i >= 0; i--) {
+      const a = this.arcs[i];
+      a.age += dt;
+      const k = a.age / a.life;
+      (a.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - k * k) * 0.9;
+      if (a.spin) a.mesh.rotation.y += a.spin * dt;
+      a.mesh.scale.setScalar(0.85 + 0.15 * Math.min(1, k * 3));
+      if (k >= 1) {
+        this.scene.remove(a.mesh);
+        (a.mesh.material as THREE.Material).dispose();
+        this.arcs.splice(i, 1);
+      }
     }
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const r = this.rings[i];
