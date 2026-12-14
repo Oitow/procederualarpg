@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { fbm, hash } from '../view/noise';
+import { fbm, hash } from '../sim/noise';
 
 export const WORLD_RADIUS = 16;
 const SIZE = 64;
