@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Grim Forge</title>
+    <meta name="claude:search" content="Interactive 3D model viewer for two procedurally generated dark fantasy characters: a hooded revenant with a rusted greatsword and a hunched antlered boss. Orbit the camera, pick idle, walk, attack or special animations, and toggle a black silhouette test, retro resolution, PS1 vertex snapping and LOD. Looks like a gritty early-PS2 style character showcase.">
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0e12; color: #e8e6e3; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+      #app { position: fixed; inset: 0; } #app canvas { display: block; touch-action: none; }
+      #title { position: fixed; left: 14px; top: 10px; pointer-events: none; display: flex; flex-direction: column; }
+      #title b { color: #d8b26a; letter-spacing: .1em; text-transform: uppercase; font-size: 13px; }
+      #title span { color: #a9a49b; font-size: 12px; }
+      #stats { position: fixed; left: 14px; bottom: 12px; padding: 7px 10px; background: rgba(10,12,15,.72); border-radius: 6px; font: 11px/1.5 ui-monospace, monospace; white-space: pre; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="title"><b id="name">Grim Forge</b><span>Ziehen = drehen · Pinch/Scroll = Zoom</span></div>
+    <div id="stats"></div>
+    <script type="module" src="../src/grim/main.ts"></script>
+  </body>
+</html>

@@ -6,9 +6,9 @@ import { build } from 'vite';
 const THREE = 'https://cdn.jsdelivr.net/npm/three@0.186.1';
 const LILGUI = 'https://cdn.jsdelivr.net/npm/lil-gui@0.21.0/dist/lil-gui.esm.min.js';
 
-const target = process.argv[2] === 'game' ? 'game' : 'lab';
-const ENTRY = target === 'game' ? 'src/game/main.ts' : 'src/viewer/main.ts';
-const OUT = target === 'game' ? 'gloomvale.html' : 'character-forge.html';
+const target = ['game', 'grim'].includes(process.argv[2]) ? process.argv[2] : 'lab';
+const ENTRY = { game: 'src/game/main.ts', grim: 'src/grim/main.ts', lab: 'src/viewer/main.ts' }[target];
+const OUT = { game: 'gloomvale.html', grim: 'grim-forge.html', lab: 'character-forge.html' }[target];
 const LAB_URL = 'https://claude.ai/artifact/E4KCVQrRGRqzfnSzx54fCK';
 
 await build({
@@ -89,7 +89,10 @@ const gameHtml = `<title>Gloomvale</title>
 <script type="importmap">${JSON.stringify(importMap)}</script>
 <script type="module">${js}</script>
 `;
-const html = target === 'game' ? gameHtml : labHtml;
+const grimHtml = readFileSync('lab/grim.html', 'utf8')
+  .replace(/<script type="module" src="[^"]*"><\/script>/, () => `<script type="importmap">${JSON.stringify(importMap)}</script>\n<script type="module">${js}</script>`)
+  .replace('<meta name="viewport"', '<meta name="claude:viewport-fit-sides" content="cover">\n    <meta name="viewport"');
+const html = target === 'game' ? gameHtml : target === 'grim' ? grimHtml : labHtml;
 mkdirSync('dist-artifact', { recursive: true });
 writeFileSync(`dist-artifact/${OUT}`, html);
 console.log(`dist-artifact/${OUT} (${(html.length / 1024).toFixed(0)} KB)`);
