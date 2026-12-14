@@ -2,7 +2,7 @@
   "name": "gloomvale-idle",
   "version": "0.1.0",
   "private": true,
-  "description": "Idle ARPG - simulation core + simple 2D view",
+  "description": "Idle ARPG - deterministic simulation + isometric 3D pixel-art renderer",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -64,8 +64,8 @@ export function buildHero(eq: Partial<Record<string, Item>>): Rig {
   L.box(h, [0.2, 0.08, 0.04], [0, 0.05, 0.155], '#4a3220'); // beard
   // Cloak hangs from the shoulders
   r.cloak = pivot(r.spine!, 0, 0.52, -0.17);
-  L.box(r.cloak, [0.54, 0.98, 0.05], [0, -0.48, 0], '#8e2a20');
-  L.box(r.cloak, [0.56, 0.08, 0.08], [0, 0, 0.02], '#6e1e18');
+  L.box(r.cloak, [0.42, 0.8, 0.05], [0, -0.4, 0], '#8e2a20');
+  L.box(r.cloak, [0.46, 0.08, 0.08], [0, 0, 0.02], '#6e1e18');
   // Lantern on the left hip
   L.box(r.hips, [0.04, 0.08, 0.04], [0.26, 0.0, 0.08], '#2a2018');
   L.add(r.hips, 'box', [0.11, 0.14, 0.11], [0.26, -0.1, 0.08], '#ffb35a', undefined, true);
