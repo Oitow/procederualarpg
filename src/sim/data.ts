@@ -145,22 +145,22 @@ export interface EncounterDef {
 
 export const ENCOUNTERS: readonly EncounterDef[] = [
   { type: 'pack', title: '', weight: 3.2, minDanger: 1 },
-  { type: 'swarm', title: 'Ein Schwarm naht!', weight: 2.2, minDanger: 2 },
-  { type: 'elite', title: 'Elite', weight: 1.0, minDanger: 3 },
-  { type: 'ranged', title: 'Schützen!', weight: 1.3, minDanger: 3 },
-  { type: 'chargers', title: 'Das Rudel jagt!', weight: 1.0, minDanger: 4 },
+  { type: 'swarm', title: 'Ein Schwarm naht!', weight: 2.2, minDanger: 3 },
+  { type: 'elite', title: 'Elite', weight: 1.0, minDanger: 6 },
+  { type: 'ranged', title: 'Schützen!', weight: 1.3, minDanger: 5 },
+  { type: 'chargers', title: 'Das Rudel jagt!', weight: 1.0, minDanger: 6 },
   { type: 'mixed', title: 'Eine Welle rollt heran!', weight: 0.9, minDanger: 7 },
 ];
 
 /** Hordes: many weak, fast monsters that stream in from one to three sides and surround the hero. */
 export const SWARM = {
   /** Count = base + perLevel × danger (capped). */
-  base: 9,
-  perLevel: 0.9,
+  base: 10,
+  perLevel: 1.0,
   max: 40,
   /** Multipliers for horde members (weaker than the same monster in a pack). */
-  life: 0.4,
-  damage: 0.42,
+  life: 0.45,
+  damage: 0.55,
   xp: 0.4,
   /** Stage progress per kill (a normal monster counts 1). */
   worth: 0.34,
@@ -269,26 +269,6 @@ export const BOLT_SPEED = 12;
 
 export const ACT_NAMES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
 
-export type SpellId = 'meteor' | 'frost';
-
-export interface SpellDef {
-  id: SpellId;
-  name: string;
-  unlock: number; // hero level
-  cooldown: number; // s
-  /** Damage = average weapon hit × mult × (1 + spell damage). */
-  mult: number;
-  radius: number;
-  /** Seconds between cast and impact. */
-  delay: number;
-  castTime: number;
-}
-
-export const SPELLS: Record<SpellId, SpellDef> = {
-  meteor: { id: 'meteor', name: 'Meteor', unlock: 3, cooldown: 7, mult: 2.2, radius: 2.2, delay: 0.7, castTime: 0.45 },
-  frost: { id: 'frost', name: 'Frostnova', unlock: 6, cooldown: 10, mult: 1.0, radius: 2.8, delay: 0, castTime: 0.35 },
-};
-
 export const BALANCE = {
   tick: 0.05, // seconds per simulation step (20 Hz)
 
@@ -323,7 +303,7 @@ export const BALANCE = {
     /** Seconds a fresh monster needs to climb out of the ground. */
     emerge: 0.7,
     championChance: 0.12,
-    championMinDanger: 3,
+    championMinDanger: 5,
     champion: { life: 2.6, damage: 1.4, xp: 3, gold: 3 },
   },
 

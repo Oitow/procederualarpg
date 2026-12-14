@@ -10,9 +10,10 @@ function arena(weapon = 'sword', seed = 1): GameState {
   s.hero.level = 20;
   s.hero.life = 1e6;
   s.travel = -1e9;
-  s.hero.cooldowns = { meteor: 1e9, frost: 1e9 };
+  delete s.hero.equipment.cloak;
   const g = { rng: 3, nextId: 5000 };
   s.hero.equipment.weapon = makeItem(g, 20, { base: weapon, rarity: 0, tier: 1 });
+  delete s.hero.equipment.weapon.skill;
   return s;
 }
 function put(s: GameState, x: number, z: number, type: Enemy['type'] = 'skeleton'): Enemy {

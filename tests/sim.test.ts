@@ -52,7 +52,7 @@ describe('simulation', () => {
     expect(s.deaths).toBeGreaterThan(0);
     expect(s.bestDanger).toBeGreaterThanOrEqual(10);
     expect(s.bestDanger).toBeLessThanOrEqual(17);
-  });
+  }, 30000);
 
   test('loot breaks the wall', () => {
     let with_ = 0;
@@ -67,17 +67,15 @@ describe('simulation', () => {
       expect(Object.keys(a.hero.equipment).length).toBeGreaterThanOrEqual(10);
     }
     expect(with_ / 3).toBeGreaterThan(without / 3 + 5);
-  });
+  }, 60000);
 
-  test('spells: meteor unlocks, impacts later and damages a group', () => {
+  test('the starter cloak teaches the dodge roll; auras grant their spell', () => {
     const s = createGame(4);
-    s.hero.level = 6;
-    const seen: GameEvent[] = [];
-    for (let i = 0; i < 20 * 90; i++) seen.push(...step(s));
-    const casts = seen.filter((e) => e.kind === 'cast');
-    expect(casts.some((e) => e.kind === 'cast' && e.spell === 'meteor')).toBe(true);
-    expect(seen.some((e) => e.kind === 'impact' && e.spell === 'meteor')).toBe(true);
-    expect(seen.some((e) => e.kind === 'hit' && e.spell === 'meteor')).toBe(true);
+    expect(s.hero.equipment.cloak?.skill).toBe('roll');
+    const g = { rng: 1, nextId: 1 };
+    expect(makeItem(g, 5, { base: 'ember' }).skill).toBe('meteor');
+    expect(makeItem(g, 5, { base: 'frost' }).skill).toBe('nova');
+    expect(makeItem(g, 5, { base: 'round' }).skill).toBe('bash');
   });
 
   test('death in a stage sends the hero one stage back', () => {

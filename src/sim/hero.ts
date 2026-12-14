@@ -1,12 +1,15 @@
-// The hero's auto-pilot: spots danger (arrows, ground fire, slams, leaping wolves) and sidesteps,
-// picks a target, closes in or keeps its distance, and fights with the combo of its weapon.
-// Every combo strike has a real hit shape (cone / circle / line / piercing bolt) that is resolved
-// against all enemies inside it.
+// The hero's auto-pilot. Every tick it reads the player's tactics rules (top to bottom, first
+// match per kind wins): which skill to use, how to move (dodge, retreat, kite, hold, push) and whom
+// to attack first. It spots danger (arrows, ground fire, slams, leaping wolves), picks a target and
+// fights with the combo of its weapon. Every combo strike has a real hit shape (cone / circle /
+// line / piercing bolt) that is resolved against all enemies inside it.
 
-import { BALANCE, BOLT_SPEED, BOSS, COMBO_RESET, COMBOS, SPELLS, type ComboHit } from './data';
-import type { Item } from './items';
+import { BALANCE, BOLT_SPEED, BOSS, COMBO_RESET, COMBOS, type ComboHit } from './data';
+import { activeSkills, type Item } from './items';
 import { chance, range } from './rng';
-import { addShot, castSpells, damageEnemy, dist, knock, moveToward, radiusOf, segDist, type Enemy, type GameEvent, type GameState, type HeroMode, type HeroStats } from './sim';
+import { addShot, damageEnemy, dist, knock, moveToward, radiusOf, segDist, type Enemy, type GameEvent, type GameState, type HeroMode, type HeroStats } from './sim';
+import { SKILL, SKILLS, type SkillId } from './skills';
+import { actKind, type ActId, type Rule, type Stance } from './tactics';
 import { pathZ } from './world';
 
 const H = BALANCE.hero;
@@ -74,15 +77,20 @@ export function threat(s: GameState): [number, number] | null {
   return l < 1e-6 ? [1, 0] : [ex / l, ez / l];
 }
 
-/** Nearest enemy (sticky), enemies ahead on the road a bit preferred: the hero carves forward. */
-function pickTarget(s: GameState, alive: Enemy[]): Enemy | undefined {
+/**
+ * Nearest enemy (sticky), enemies ahead on the road a bit preferred: the hero carves forward.
+ * Focus rules move shooters or elites to the front of the queue.
+ */
+function pickTarget(s: GameState, alive: Enemy[], focus: ActId | null): Enemy | undefined {
   const h = s.hero;
   let target: Enemy | undefined;
   let best = Infinity;
   for (const e of alive) {
     if (e.age < 0 || e.dead > 0) continue;
     const d = dist(e.x, e.z, h.x, h.z);
-    const score = d - (e.id === h.target ? 0.5 : 0) - Math.max(-0.4, Math.min(0.4, (e.x - h.x) * 0.15));
+    let score = d - (e.id === h.target ? 0.5 : 0) - Math.max(-0.4, Math.min(0.4, (e.x - h.x) * 0.15));
+    if (focus === 'focusRanged' && (e.role === 'ranged' || e.role === 'caster') && d < 12) score -= 6;
+    if (focus === 'focusElite' && (e.champion || e.boss) && d < 12) score -= 6;
     if (score < best) {
       best = score;
       target = e;
@@ -185,9 +193,329 @@ function bodyBlock(s: GameState, alive: Enemy[]): void {
   }
 }
 
+// ------------------------------------------------------------------ tactics
+
+/** What the rules can ask about the fight. */
+export interface Ctx {
+  /** Enemies within 3 m, all living enemies. */
+  near3: number;
+  total: number;
+  surrounded: boolean;
+  /** Life in percent. */
+  life: number;
+  boss: boolean;
+  ranged: boolean;
+  /** Escape direction from incoming danger. */
+  danger: [number, number] | null;
+}
+
+/** Monsters within reach that count (risen from the ground). */
+const within = (s: GameState, alive: Enemy[], r: number) => alive.filter((e) => e.age >= M.emerge && e.dead === 0 && dist(e.x, e.z, s.hero.x, s.hero.z) <= r + radiusOf(e));
+
+export function context(s: GameState, alive: Enemy[], stats: HeroStats): Ctx {
+  const h = s.hero;
+  const near = within(s, alive, 3);
+  // Surrounded: at least three monsters close by and no gap wider than 150° between them
+  const close = near.filter((e) => dist(e.x, e.z, h.x, h.z) <= 2.3 + radiusOf(e));
+  let surrounded = false;
+  if (close.length >= 3) {
+    const ang = close.map((e) => Math.atan2(e.x - h.x, e.z - h.z)).sort((a, b) => a - b);
+    let gap = ang[0] + Math.PI * 2 - ang[ang.length - 1];
+    for (let i = 1; i < ang.length; i++) gap = Math.max(gap, ang[i] - ang[i - 1]);
+    surrounded = gap < (150 * Math.PI) / 180;
+  }
+  return {
+    near3: near.length,
+    total: alive.length,
+    surrounded,
+    life: (h.life / stats.maxLife) * 100,
+    boss: alive.some((e) => (e.boss || e.champion) && e.age >= 0 && dist(e.x, e.z, h.x, h.z) < 9),
+    ranged: alive.some((e) => (e.role === 'ranged' || e.role === 'caster') && e.age >= 0 && dist(e.x, e.z, h.x, h.z) < 11),
+    danger: threat(s),
+  };
+}
+
+export function condHolds(r: Rule, c: Ctx): boolean {
+  switch (r.cond) {
+    case 'always':
+      return c.total > 0;
+    case 'danger':
+      return !!c.danger;
+    case 'crowd':
+      return c.near3 >= r.n;
+    case 'surrounded':
+      return c.surrounded;
+    case 'life':
+      return c.life < r.n && c.total > 0;
+    case 'boss':
+      return c.boss;
+    case 'ranged':
+      return c.ranged;
+    case 'swarm':
+      return c.total >= r.n;
+  }
+}
+
+// ------------------------------------------------------------------ skills
+
+/** Can the skill do anything right now (a target in reach)? */
+function usable(s: GameState, id: SkillId, alive: Enemy[], c: Ctx): boolean {
+  const h = s.hero;
+  switch (id) {
+    case 'whirl':
+      return within(s, alive, 2.4).length > 0;
+    case 'meteor':
+      return within(s, alive, 9).length > 0;
+    case 'nova':
+      return within(s, alive, SKILLS.nova.radius).length > 0;
+    case 'chain':
+      return within(s, alive, SKILL.chain.reach).length > 0;
+    case 'bash':
+      return within(s, alive, SKILLS.bash.radius).length > 0;
+    case 'fan':
+      return within(s, alive, SKILLS.fan.radius).length > 0;
+    case 'shout':
+      return within(s, alive, SKILLS.shout.radius).some((e) => !e.boss);
+    case 'leech':
+      return h.fx.leech <= 0 && within(s, alive, 3).length > 0;
+    case 'ice':
+      return h.fx.shield <= 0 && (c.total > 0 || !!c.danger);
+    case 'roll':
+      return c.total > 0 || !!c.danger;
+  }
+}
+
+/** "Nach Gefühl": the skill's own sensible condition (rule action "auto"). */
+function wants(s: GameState, id: SkillId, alive: Enemy[], c: Ctx): boolean {
+  switch (id) {
+    case 'whirl':
+      return within(s, alive, 2.4).length >= 3;
+    case 'meteor':
+    case 'chain':
+      return true;
+    case 'nova':
+      return within(s, alive, SKILLS.nova.radius).length >= 2 || within(s, alive, SKILLS.nova.radius).some((e) => e.champion || e.boss);
+    case 'roll':
+      return c.surrounded || !!(c.danger && c.life < 50) || (c.life < 40 && c.near3 >= 2);
+    case 'bash':
+      return within(s, alive, SKILLS.bash.radius).length >= 2 || within(s, alive, SKILLS.bash.radius).some((e) => e.champion || e.boss);
+    case 'fan':
+      return within(s, alive, SKILLS.fan.radius).length >= 3;
+    case 'shout':
+      return within(s, alive, SKILLS.shout.radius).filter((e) => !e.boss).length >= 4;
+    case 'leech':
+      return c.life < 70;
+    case 'ice':
+      return c.life < 60 || (c.near3 >= 4 && c.life < 85);
+  }
+}
+
+const nearest = (s: GameState, list: Enemy[]) => {
+  let best: Enemy | undefined;
+  let bd = Infinity;
+  for (const e of list) {
+    const d = dist(e.x, e.z, s.hero.x, s.hero.z);
+    if (d < bd) {
+      bd = d;
+      best = e;
+    }
+  }
+  return best;
+};
+
+/** Use a skill now (cooldown starts). */
+function cast(s: GameState, id: SkillId, alive: Enemy[], c: Ctx, stats: HeroStats, events: GameEvent[]): void {
+  const h = s.hero;
+  const def = SKILLS[id];
+  const avg = (stats.damageMin + stats.damageMax) / 2;
+  const power = avg * def.mult * (def.spell ? 1 + stats.spell : 1);
+  const critRoll = (e?: Enemy) => chance(s, Math.min(0.95, stats.critChance + (e && e.shock > 0 ? SKILL.shockCrit : 0)));
+  h.cd[id] = def.cooldown;
+  let tx = h.x;
+  let tz = h.z;
+  const lock = () => {
+    h.castTimer = 0;
+    h.castSkill = id;
+  };
+  switch (id) {
+    case 'whirl':
+      h.fx.whirl = SKILL.whirl.time;
+      h.fx.pulse = 0;
+      h.castSkill = id;
+      break;
+    case 'meteor': {
+      // Onto the densest group (elites count double)
+      const ready = within(s, alive, 9);
+      let best = ready[0];
+      let bestN = -1;
+      for (const e of ready) {
+        const n = ready.filter((o) => dist(o.x, o.z, e.x, e.z) <= def.radius).length + (e.champion || e.boss ? 1 : 0);
+        if (n > bestN) {
+          bestN = n;
+          best = e;
+        }
+      }
+      tx = best.x;
+      tz = best.z;
+      lock();
+      h.facing = Math.atan2(tx - h.x, tz - h.z);
+      s.pending.push({ spell: 'meteor', x: tx, z: tz, t: SKILL.meteor.delay, damage: power });
+      events.push({ kind: 'cast', spell: 'meteor', x: tx, z: tz });
+      break;
+    }
+    case 'nova': {
+      lock();
+      events.push({ kind: 'cast', spell: 'nova', x: h.x, z: h.z });
+      events.push({ kind: 'impact', spell: 'nova', x: h.x, z: h.z, radius: def.radius });
+      for (const e of within(s, alive, def.radius)) {
+        e.chill = SKILL.nova.chill;
+        damageEnemy(s, e, power * range(s, 0.9, 1.1), false, events, 'nova');
+        knock(e, h.x, h.z, 1.5);
+      }
+      break;
+    }
+    case 'chain': {
+      lock();
+      let from = nearest(s, within(s, alive, SKILL.chain.reach))!;
+      const points: [number, number][] = [[h.x, h.z]];
+      const hit: Enemy[] = [];
+      let k = 1;
+      for (let j = 0; j < SKILL.chain.jumps && from; j++) {
+        hit.push(from);
+        points.push([from.x, from.z]);
+        const crit = critRoll(from);
+        from.shock = SKILL.chain.shock;
+        damageEnemy(s, from, power * k * range(s, 0.9, 1.1) * (crit ? stats.critMulti : 1), crit, events, 'chain');
+        k *= SKILL.chain.falloff;
+        const src = from;
+        from = nearest({ ...s, hero: { ...h, x: src.x, z: src.z } } as GameState, alive.filter((e) => e.dead === 0 && e.age >= 0 && !hit.includes(e) && dist(e.x, e.z, src.x, src.z) <= def.radius))!;
+      }
+      tx = points[1][0];
+      tz = points[1][1];
+      h.facing = Math.atan2(tx - h.x, tz - h.z);
+      events.push({ kind: 'chain', points });
+      break;
+    }
+    case 'roll': {
+      // Roll toward open ground: away from danger, out of the ring
+      let bx = 0;
+      let bz = 0;
+      let best = Infinity;
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const dx = Math.sin(a);
+        const dz = Math.cos(a);
+        const px = h.x + dx * def.radius;
+        const pz = h.z + dz * def.radius;
+        let score = 0;
+        for (const e of alive) if (e.dead === 0 && e.age >= 0) score += 1 / Math.max(0.4, dist(px, pz, e.x, e.z));
+        for (const hz of s.hazards) if (dist(px, pz, hz.x, hz.z) < hz.r + 0.5) score += 5;
+        if (c.danger) score -= (dx * c.danger[0] + dz * c.danger[1]) * 0.8;
+        if (score < best) {
+          best = score;
+          bx = dx;
+          bz = dz;
+        }
+      }
+      h.fx.roll = SKILL.roll.time;
+      h.fx.rdx = bx;
+      h.fx.rdz = bz;
+      h.iframe = Math.max(h.iframe, SKILL.roll.iframe);
+      h.castSkill = id;
+      tx = h.x + bx * def.radius;
+      tz = h.z + bz * def.radius;
+      break;
+    }
+    case 'bash': {
+      const t = nearest(s, within(s, alive, def.radius))!;
+      h.facing = Math.atan2(t.x - h.x, t.z - h.z);
+      lock();
+      for (const e of within(s, alive, def.radius)) {
+        const d = dist(e.x, e.z, h.x, h.z);
+        if (d > radiusOf(e) + 0.5 && Math.abs(angDiff(Math.atan2(e.x - h.x, e.z - h.z), h.facing)) > SKILL.bash.angle / 2) continue;
+        const crit = critRoll(e);
+        damageEnemy(s, e, power * range(s, 0.9, 1.1) * (crit ? stats.critMulti : 1), crit, events, 'bash');
+        knock(e, h.x, h.z, SKILL.bash.knock);
+        if (e.dead === 0) e.stun = Math.max(e.stun, SKILL.bash.stun * (e.boss ? 0.25 : 1));
+      }
+      break;
+    }
+    case 'fan': {
+      const t = nearest(s, within(s, alive, def.radius))!;
+      const f0 = Math.atan2(t.x - h.x, t.z - h.z);
+      h.facing = f0;
+      lock();
+      const n = SKILL.fan.count;
+      for (let i = 0; i < n; i++) {
+        const a = f0 + (i / (n - 1) - 0.5) * SKILL.fan.spread;
+        const crit = critRoll();
+        addShot(s, { hero: true, kind: 'dagger', x: h.x + Math.sin(a) * 0.4, z: h.z + Math.cos(a) * 0.4, dx: Math.sin(a), dz: Math.cos(a), speed: SKILL.fan.speed, t: def.radius / SKILL.fan.speed, damage: power * (crit ? stats.critMulti : 1), r: 0.2, pierce: SKILL.fan.pierce, crit, from: 0, knock: 1 }, events);
+      }
+      break;
+    }
+    case 'shout':
+      lock();
+      for (const e of within(s, alive, def.radius)) {
+        if (e.boss) continue;
+        e.fear = SKILL.shout.fear * (e.champion ? 0.5 : 1);
+        e.act = '';
+      }
+      break;
+    case 'leech':
+      lock();
+      h.fx.leech = SKILL.leech.time;
+      h.fx.cap = stats.maxLife;
+      break;
+    case 'ice':
+      lock();
+      h.fx.shield = stats.maxLife * SKILL.ice.share;
+      h.fx.shieldT = SKILL.ice.time;
+      break;
+  }
+  events.push({ kind: 'skill', id, x: h.x, z: h.z, tx, tz, facing: h.facing });
+}
+
+/** Whirlwind pulse: hit everything around. */
+function whirlPulse(s: GameState, alive: Enemy[], stats: HeroStats, events: GameEvent[]): void {
+  const h = s.hero;
+  const def = SKILLS.whirl;
+  const avg = (stats.damageMin + stats.damageMax) / 2;
+  let n = 0;
+  for (const e of within(s, alive, def.radius)) {
+    const crit = chance(s, Math.min(0.95, stats.critChance + (e.shock > 0 ? SKILL.shockCrit : 0)));
+    damageEnemy(s, e, avg * def.mult * range(s, 0.9, 1.1) * (crit ? stats.critMulti : 1), crit, events, 'whirl');
+    knock(e, h.x, h.z, 1.2);
+    n++;
+  }
+  events.push({ kind: 'pulse', x: h.x, z: h.z, radius: def.radius, n });
+}
+
+// ------------------------------------------------------------------ the tick
+
+const RETREAT_MAX = 2.5;
+const RETREAT_PAUSE = 6;
+
+/** Unit vector away from the enemies around (centroid within r), or null. */
+function away(s: GameState, alive: Enemy[], r: number): [number, number] | null {
+  const h = s.hero;
+  let cx = 0;
+  let cz = 0;
+  let n = 0;
+  for (const e of within(s, alive, r)) {
+    cx += e.x;
+    cz += e.z;
+    n++;
+  }
+  if (!n) return null;
+  const dx = h.x - cx / n;
+  const dz = h.z - cz / n;
+  const l = Math.hypot(dx, dz);
+  return l < 1e-3 ? [Math.sin(h.facing + Math.PI), Math.cos(h.facing + Math.PI)] : [dx / l, dz / l];
+}
+
 /**
- * The hero's tick: spells, danger avoidance, targeting, movement and the weapon combo.
- * Returns true while in combat (slower regeneration).
+ * The hero's tick: tactics rules (skills, movement, focus), danger avoidance, targeting, movement
+ * and the weapon combo. Returns true while in combat (slower regeneration).
  */
 export function heroTick(s: GameState, alive: Enemy[], stats: HeroStats, events: GameEvent[]): boolean {
   const h = s.hero;
@@ -197,46 +525,140 @@ export function heroTick(s: GameState, alive: Enemy[], stats: HeroStats, events:
   if (h.comboIdle > COMBO_RESET) h.combo = 0;
   h.engaged = false;
   const inCombat = alive.length > 0;
+  const speed = stats.moveSpeed * dt;
+  const f = h.fx;
 
-  castSpells(s, alive, stats, events);
+  // Dodge roll in progress: tumble, nothing else
+  if (f.roll > 0) {
+    f.roll -= dt;
+    const v = (SKILLS.roll.radius / SKILL.roll.time) * dt;
+    h.x += f.rdx * v;
+    h.z += f.rdz * v;
+    h.facing = Math.atan2(f.rdx, f.rdz);
+    h.mode = 'roll';
+    return inCombat;
+  }
+
+  // Rules: top to bottom, the first match of each kind wins
+  const c = context(s, alive, stats);
+  const skills = activeSkills(h.equipment);
+  const busy = h.castTimer < SKILL.castTime || f.whirl > 0;
+  let move: ActId | null = null;
+  let focus: ActId | null = null;
+  let casted = false;
+  const named = new Set<string>(s.tactics.rules.filter((r) => r.on).map((r) => r.act));
+  for (const r of s.tactics.rules) {
+    if (!r.on) continue;
+    const kind = actKind(r.act);
+    if (kind === 'move' ? move : kind === 'target' ? focus : casted || busy) continue;
+    if (!condHolds(r, c)) continue;
+    if (kind === 'move') {
+      if (r.act === 'dodge' && !c.danger) continue;
+      move = r.act;
+    } else if (kind === 'target') focus = r.act;
+    else if (r.act === 'auto') {
+      const id = skills.find((k) => !named.has(k) && !h.cd[k] && usable(s, k, alive, c) && wants(s, k, alive, c));
+      if (id) {
+        cast(s, id, alive, c, stats, events);
+        casted = true;
+      }
+    } else {
+      const id = r.act as SkillId;
+      if (skills.includes(id) && !h.cd[id] && usable(s, id, alive, c)) {
+        cast(s, id, alive, c, stats, events);
+        casted = true;
+      }
+    }
+  }
+  if (f.roll > 0) {
+    h.mode = 'roll';
+    return inCombat;
+  }
   alive = alive.filter((e) => e.dead === 0);
-  if (h.castTimer < SPELLS[h.castSpell || 'meteor'].castTime) {
+  const target = pickTarget(s, alive, focus);
+  h.target = target ? target.id : 0;
+
+  // Whirlwind: spin toward the target (or out of danger), pulses hit all around
+  if (f.whirl > 0) {
+    f.whirl -= dt;
+    f.pulse -= dt;
+    if (f.pulse <= 0) {
+      f.pulse += SKILL.whirl.pulse;
+      whirlPulse(s, alive, stats, events);
+    }
+    const dir = move === 'dodge' && c.danger ? c.danger : target ? [target.x - h.x, target.z - h.z] : null;
+    if (dir) {
+      const l = Math.hypot(dir[0], dir[1]);
+      if (l > 0.6) {
+        h.x += (dir[0] / l) * speed * SKILL.whirl.move;
+        h.z += (dir[1] / l) * speed * SKILL.whirl.move;
+      }
+    }
+    if (f.whirl <= 0) h.castSkill = '';
+    bodyBlock(s, alive);
+    h.mode = 'whirl';
+    return inCombat;
+  }
+  if (h.castTimer < SKILL.castTime) {
     h.mode = 'cast';
     return inCombat;
   }
 
-  const target = pickTarget(s, alive);
-  h.target = target ? target.id : 0;
-  const esc = threat(s);
   const combo = comboOf(h.equipment.weapon);
   const hit = combo.hits[h.combo % combo.hits.length];
   const ranged = hit.shape === 'bolt';
-  const speed = stats.moveSpeed * dt;
+  const stance: Stance = s.tactics.stance;
+  const how: ActId = move ?? stance;
   let mode: HeroMode = 'walk';
   let mx = 0;
   let mz = 0;
 
+  if (how === 'dodge' && c.danger) {
+    mode = 'dodge';
+    [mx, mz] = c.danger;
+  } else if (how === 'retreat' && inCombat && f.away < RETREAT_MAX) {
+    const a = away(s, alive, 5);
+    if (a) {
+      mode = 'retreat';
+      [mx, mz] = a;
+    }
+  }
+  // Retreat budget: 2.5 s of running, then it has to recover before the next retreat
+  f.away = mode === 'retreat' ? f.away + dt : f.away >= RETREAT_MAX ? (f.away + dt >= RETREAT_MAX + RETREAT_PAUSE ? 0 : f.away + dt) : Math.max(0, f.away - dt);
   if (target) {
     const d = dist(target.x, target.z, h.x, h.z);
     const reach = ranged ? hit.range * 0.8 : hit.range * 0.85 + radiusOf(target) * 0.6;
     const inReach = d <= reach;
     h.idle = inReach ? 0 : h.idle + dt;
     h.facing = Math.atan2(target.x - h.x, target.z - h.z);
-    mode = 'fight';
-    if (esc) {
-      mode = 'dodge';
-      [mx, mz] = esc;
-    } else if (!inReach && d > 0.01) {
-      mx = (target.x - h.x) / d;
-      mz = (target.z - h.z) / d;
+    if (mode === 'walk') {
+      mode = 'fight';
+      if (how === 'kite') {
+        // Keep the crowd at arm's length: back off in a circle, hit whoever comes close
+        const a = away(s, alive, ranged ? 4 : 2.1);
+        const crowd = within(s, alive, ranged ? 4 : 2.1).length;
+        if (a && crowd >= (ranged ? 1 : 2)) {
+          const side = Math.floor(s.time / 7) % 2 ? 1 : -1;
+          const vx = a[0] * 0.75 + a[1] * 0.65 * side;
+          const vz = a[1] * 0.75 - a[0] * 0.65 * side;
+          const l = Math.hypot(vx, vz);
+          mode = 'kite';
+          mx = vx / l;
+          mz = vz / l;
+        }
+      }
+      const chase = how !== 'hold' || target.role === 'ranged' || target.role === 'caster' || !!target.boss || h.idle > 2.5;
+      if (mode === 'fight' && !inReach && d > 0.01) {
+        if (chase) {
+          mx = (target.x - h.x) / d;
+          mz = (target.z - h.z) / d;
+        } else mode = 'hold';
+      }
     }
-    if (inReach) {
+    if (inReach && mode !== 'retreat') {
       h.engaged = true;
       if (h.attackTimer >= hit.time / stats.attackSpeed) swing(s, target, stats, events);
     }
-  } else if (esc) {
-    mode = 'dodge';
-    [mx, mz] = esc;
   }
 
   if (mode === 'walk' && !inCombat) {
@@ -250,7 +672,7 @@ export function heroTick(s: GameState, alive: Enemy[], stats: HeroStats, events:
   } else if (mx || mz) {
     h.x += mx * speed;
     h.z += mz * speed;
-    if (mode === 'dodge' && !target) h.facing = Math.atan2(mx, mz);
+    if (!target || mode === 'retreat') h.facing = Math.atan2(mx, mz);
   }
   if (h.iframe <= 0) bodyBlock(s, alive);
   h.mode = mode;

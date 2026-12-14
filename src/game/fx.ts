@@ -221,7 +221,7 @@ export class Fx {
     this.meteors.push({ mesh, x, z, t: 0, dur });
   }
 
-  impact(kind: 'meteor' | 'frost', x: number, z: number, r: number): void {
+  impact(kind: string, x: number, z: number, r: number): void {
     const y = groundHeight(x, z);
     if (kind === 'meteor') {
       for (const m of this.meteors.filter((m) => Math.hypot(m.x - x, m.z - z) < 0.5)) this.removeMeteor(m);
@@ -294,14 +294,15 @@ export class Fx {
     }
     const circle = shape === 'circle';
     const theta = circle ? Math.PI * 2 : Math.min(Math.PI * 1.9, width);
-    const inner = Math.max(0.35, range * (circle ? 0.55 : 0.5));
+    const spinRing = circle && !ahead;
+    const inner = Math.max(0.35, range * (spinRing ? 0.8 : circle ? 0.55 : 0.5));
     const key = `${range.toFixed(2)}|${theta.toFixed(2)}`;
     let geo = this.arcGeo.get(key);
     if (!geo) {
       geo = new THREE.RingGeometry(inner, range, circle ? 32 : 16, 1, -theta / 2, theta);
       this.arcGeo.set(key, geo);
     }
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: heavy ? 0.95 : 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: spinRing ? 0.5 : heavy ? 0.95 : 0.8, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
     const mesh = new THREE.Mesh(geo, mat);
     const pivotY = circle && ahead > 0 ? 0.15 : 0.9;
     const cx = x + Math.sin(facing) * ahead;
@@ -327,6 +328,77 @@ export class Fx {
         this.flash(cx, groundHeight(cx, cz), cz, '#ffb070', 12);
       }
     }
+  }
+
+  /** Chain lightning: jagged bolts between the points (hero chest → enemies), sparks at each. */
+  lightning(points: [number, number, number][]): void {
+    for (let i = 1; i < points.length; i++) {
+      const [ax, ay, az] = points[i - 1];
+      const [bx, by, bz] = points[i];
+      const len = Math.hypot(bx - ax, bz - az);
+      const n = Math.max(2, Math.ceil(len / 0.22));
+      const px = -(bz - az) / (len || 1);
+      const pz = (bx - ax) / (len || 1);
+      let lx = ax;
+      let ly = ay;
+      let lz = az;
+      for (let k = 1; k <= n; k++) {
+        const t = k / n;
+        const j = k === n ? 0 : rnd(-0.16, 0.16);
+        const x = ax + (bx - ax) * t + px * j;
+        const y = ay + (by - ay) * t + rnd(-0.08, 0.08) * (k === n ? 0 : 1);
+        const z = az + (bz - az) * t + pz * j;
+        const sl = Math.hypot(x - lx, z - lz);
+        this.glow.add({ x: (x + lx) / 2, y: (y + ly) / 2, z: (z + lz) / 2, sx: 0.035, sy: 0.035, sz: sl + 0.03, rx: 0, ry: Math.atan2(x - lx, z - lz), rz: 0, spin: 0, mode: 3, life: 0.2 + i * 0.03, color: k % 2 ? '#b8c8ff' : '#6a88e0' });
+        lx = x;
+        ly = y;
+        lz = z;
+      }
+      this.sparks(bx, by, bz, '#c8d8ff', 6, 2.2);
+    }
+    const [ex, , ez] = points[points.length - 1];
+    this.flash(ex, groundHeight(ex, ez), ez, '#8aa8ff', 14);
+  }
+
+  /** Steam explosion (fire meets ice): white puffs and a pale shock ring. */
+  steam(x: number, z: number, r: number): void {
+    const y = groundHeight(x, z);
+    for (let i = 0; i < 26; i++) {
+      const a = Math.random() * 6.28;
+      const k = rnd(0.4, 2.2);
+      this.glow.add({ x: x + Math.sin(a) * 0.3, y: y + rnd(0.2, 0.8), z: z + Math.cos(a) * 0.3, vx: Math.sin(a) * k, vy: rnd(0.6, 2), vz: Math.cos(a) * k, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: rnd(0.6, 1.3), color: i % 3 ? '#a8b0b8' : '#d8e0e8' });
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * 6.28;
+      this.solid.add({ x, y: y + 0.4, z, vx: Math.sin(a) * rnd(0.5, 1.5), vy: rnd(1, 2.5), vz: Math.cos(a) * rnd(0.5, 1.5), sx: 0.12, sy: 0.12, sz: 0.12, grav: -0.6, life: rnd(0.8, 1.4), color: '#c8ccd0' });
+    }
+    this.ring(x, z, r, '#e8f0ff', 0.45);
+    this.flash(x, y, z, '#e0e8ff', 18);
+  }
+
+  /** War cry: a red shock ring rolling outwards. */
+  shout(x: number, z: number, r: number): void {
+    const y = groundHeight(x, z);
+    this.ring(x, z, r, '#ff5a3a', 0.6);
+    this.ring(x, z, r * 0.6, '#ff8a5a', 0.4);
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      this.glow.add({ x: x + Math.sin(a) * 0.5, y: y + 1.4, z: z + Math.cos(a) * 0.5, vx: Math.sin(a) * 4, vz: Math.cos(a) * 4, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.5, color: '#c0402a' });
+    }
+  }
+
+  /** Shield bash: shock cone in front, dust. */
+  bash(x: number, z: number, facing: number, r: number): void {
+    const y = groundHeight(x, z);
+    this.strike('cone', x, y, z, facing, r, 1.9, true, 0);
+    for (let i = 0; i < 16; i++) {
+      const a = facing + rnd(-0.9, 0.9);
+      const d = rnd(0.5, r);
+      const px = x + Math.sin(a) * d;
+      const pz = z + Math.cos(a) * d;
+      this.solid.add({ x: px, y: groundHeight(px, pz) + 0.1, z: pz, vx: Math.sin(a) * rnd(2, 4), vy: rnd(1, 3), vz: Math.cos(a) * rnd(2, 4), sx: 0.08, sy: 0.08, sz: 0.08, life: rnd(0.6, 1), color: '#5a4a38' });
+    }
+    this.flash(x + Math.sin(facing), y, z + Math.cos(facing), '#ffe0a0', 12);
   }
 
   /** Ground fire / blast going off (telegraphed hazards). */

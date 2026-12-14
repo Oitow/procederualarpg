@@ -3,7 +3,16 @@
 Ein Idle-/Auto-Battler-ARPG im Geist von Diablo 2 / Path of Exile, dargestellt als isometrische 3D-Pixel-Art
 (three.js, alles prozedural – keine Bild- oder Modelldateien). Der Held wandert automatisch eine endlose Straße
 entlang durch Kiefernforst, Totenhain, Alte Ruinen und Nebelmoor. Gegner kommen von allen Seiten, er kämpft,
-wirkt Meteor und Frostnova (Einschläge reißen Krater in den Boden), findet Beute und trägt sie sichtbar.
+kämpft sich durch Horden, findet Beute und trägt sie sichtbar.
+
+**Kampfsystem** (Details: [docs/kampfsystem.md](docs/kampfsystem.md)): Die **Waffe** bestimmt den Kampfstil – eine
+Kombo mit echten Trefferformen (Schwert: Hiebe und weiter Rundschlag, Axt: Drehschlag, Streitkolben: Bodenschlag mit
+Betäubung, Dolch: schnelle Stiche und Sprungstich, Stab: durchbohrende Geschosse). **Gegenstände gewähren
+Fertigkeiten** (bis zu 4): Wirbelwind, Meteor, Frostnova, Kettenblitz, Ausweichrolle, Schildstoß, Dolchfächer,
+Kriegsschrei, Blutsauger, Eisrüstung – mit Synergien (Meteor auf gefrorene Gegner → Dampfexplosion). In der
+**Taktik** legt man Grundhaltung und Regeln „Wenn … dann …“ fest (z. B. „Wenn ≥ 4 Gegner in 3 m → Wirbelwind“).
+Gegner kommen als Rudel, **Schwärme** von bis zu 40, **Eliten** (Schnell, Gepanzert, Explosiv, Vampirisch),
+Schützengruppen, Anstürmer oder gemischt; Pfeile und Bodenfeuer sind sichtbar und ausweichbar.
 
 Jedes Gebiet besteht aus **5 Etappen** (je 12 Kills, jede Etappe eine Gefahrenstufe höher, Fortschritt oben links:
 „Etappe 3/5 · Totenhain“). Nach der letzten Etappe wartet der **Boss** des Gebiets mit eigenem Lebensbalken und
@@ -36,9 +45,11 @@ ausgerüstet wird von Hand im Menü „Ausrüstung“:
   Die Karte vergleicht mit dem angelegten Gegenstand (grün/rot: Leben, Schaden, DPS, Rüstung, Kritisch,
   Angriffe/s, Regeneration, Zauberkraft, Bewegung). „Ausrüsten“, „Zerlegen“, „Schlechteres zerlegen“.
   Ist die Tasche voll, wird der schwächste Gegenstand automatisch zerlegt.
+- **Taktik** – Grundhaltung (Durchbrechen / Stellung halten / Umkreisen) und Regelliste: an/aus, Bedingung, Wert,
+  Aktion, ▲▼ sortieren, ✕ löschen, „Regel hinzufügen“, „Standard“. Darunter die aktiven Fertigkeiten.
 - **Werte** – alle Werte inkl. Aura, letzte Beute, neues Spiel.
 
-Ausrüstung ist am Helden sichtbar (spitzer Zauberhut, Goldkette, Umhang, Hose, Stiefel, Aura-Ring …) und sieht
+Unten links die Fertigkeitsleiste (4 Plätze mit Abklingzeit). Ausrüstung ist am Helden sichtbar (spitzer Zauberhut, Goldkette, Umhang, Hose, Stiefel, Aura-Ring …) und sieht
 so aus, wie sie heißt: Ein **löchriger** Hut hat Löcher, ein **zerlumpter** Umhang einen ausgefransten Saum,
 **rostige** und **verbeulte** Rüstung hat Rostflecken und Dellen, dazu **geflickt**, **verkohlt**, **vergoldet**,
 **stachelig**, **runenbesetzt**, **juwelenbesetzt**, **knochenbesetzt**, **frostig** und **flammend**. Das Aussehen

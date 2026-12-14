@@ -2,7 +2,8 @@
 // The view interpolates between the last two sim states and reacts to sim events.
 
 import * as THREE from 'three';
-import { BALANCE, BOSS, ELITE, ROLES, SPELLS } from '../sim/data';
+import { BALANCE, BOSS, ELITE, ROLES } from '../sim/data';
+import { SKILL, SKILLS } from '../sim/skills';
 import { BAG_SIZE, command, comboOf, createGame, heroStats, simulate, spawnEncounter, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
 import type { EncounterType } from '../sim/data';
 import { Crowd } from './crowd';
@@ -216,6 +217,10 @@ let shake = 0;
 /** Freeze frames on heavy hits (seconds of real time). */
 let hitStop = 0;
 let dodgePop = 0;
+let skillPop = 0;
+/** Lifesteal healed since the last green number. */
+let healAcc = 0;
+let healT = 0;
 /** Kill streak ("Massaker"): kills in quick succession. */
 const streak = { n: 0, t: 0, shown: 0 };
 type HitEvent = Extract<GameEvent, { kind: 'hit' }>;
@@ -300,13 +305,57 @@ function onEvents(events: GameEvent[]): void {
         overlay.pop(view.x, groundHeight(view.x, view.z) + 2.5, view.z, `Stufe ${e.level}`, 'level', 1.6);
         break;
       case 'cast':
-        if (e.spell === 'meteor') fx.meteor(e.x, e.z, SPELLS.meteor.delay / speed);
+        if (e.spell === 'meteor') fx.meteor(e.x, e.z, SKILL.meteor.delay / speed);
+        break;
+      case 'skill': {
+        const y = groundHeight(e.x, e.z);
+        const name = SKILLS[e.id].name;
+        if (e.id !== 'roll' || skillPop <= 0) overlay.pop(e.x, y + 2.4, e.z, name, `skillname s-${e.id}`, 0.9);
+        skillPop = 0.5;
+        if (e.id === 'bash') {
+          fx.bash(e.x, e.z, e.facing, SKILLS.bash.radius);
+          hitStop = Math.max(hitStop, 0.06);
+          shake = Math.max(shake, 0.15);
+        } else if (e.id === 'shout') {
+          fx.shout(e.x, e.z, SKILLS.shout.radius);
+          shake = Math.max(shake, 0.12);
+        } else if (e.id === 'roll') fx.dust(e.x, e.z, -Math.sin(e.facing), -Math.cos(e.facing), 8);
+        else if (e.id === 'ice') {
+          fx.ring(e.x, e.z, 1.2, '#9fe0ff', 0.5);
+          fx.sparks(e.x, y + 1, e.z, '#bfe8ff', 14, 2);
+        } else if (e.id === 'leech') {
+          fx.ring(e.x, e.z, 1.0, '#c0202a', 0.5);
+          fx.sparks(e.x, y + 1, e.z, '#d8303a', 12, 1.8);
+        } else if (e.id === 'whirl') fx.ring(e.x, e.z, SKILLS.whirl.radius, '#e8dcc0', 0.3);
+        break;
+      }
+      case 'pulse':
+        fx.strike('circle', e.x, groundHeight(e.x, e.z), e.z, state.hero.facing + view.swings * 1.3, e.radius, 0, false, view.swings++);
+        if (e.n) fx.dust(e.x, e.z, 0, 0, 3);
+        break;
+      case 'chain': {
+        const pts = e.points.map(([x, z], i) => [x, groundHeight(x, z) + (i ? 0.9 : 1.3), z] as [number, number, number]);
+        fx.lightning(pts);
+        break;
+      }
+      case 'steam':
+        fx.steam(e.x, e.z, e.radius);
+        overlay.pop(e.x, groundHeight(e.x, e.z) + 2.6, e.z, 'Dampfexplosion!', 'spell steam', 1.3);
+        hitStop = Math.max(hitStop, 0.08);
+        shake = Math.max(shake, 0.3);
+        break;
+      case 'heal':
+        healAcc += e.amount;
+        break;
+      case 'absorb':
+        fx.sparks(view.x, groundHeight(view.x, view.z) + 1.1, view.z, '#bfe8ff', 3, 1.5);
         break;
       case 'impact': {
         const sp = e.spell;
         terrain.addCrater({ x: e.x, z: e.z, r: sp === 'meteor' ? e.radius * 0.8 : e.radius * 0.55, depth: sp === 'meteor' ? 0.75 : 0.16, kind: sp === 'meteor' ? 'fire' : 'frost' });
-        fx.impact(sp, e.x, e.z, e.radius);
+        fx.impact(sp === 'meteor' ? 'meteor' : 'frost', e.x, e.z, e.radius);
         shake = sp === 'meteor' ? 0.35 : 0.15;
+        if (sp === 'meteor') hitStop = Math.max(hitStop, 0.06);
         break;
       }
       case 'boss': {
@@ -564,6 +613,32 @@ const HURT_TINT = new THREE.Color(3, 3, 3);
 const CHILL_TINT = new THREE.Color(0.7, 0.95, 1.5);
 const SHOCK_TINT = new THREE.Color(1.3, 1.3, 2);
 
+/** Running skill looks: ice shield shards circling, lifesteal glow, whirlwind dust, roll trail, heal numbers. */
+function updateSkillFx(dt: number, t: number, hy: number, rolling: boolean): void {
+  const f = state.hero.fx;
+  if (f.shield > 0 && Math.random() < dt * 14) {
+    const a = t * 3 + Math.random() * 6.28;
+    fx.glow.add({ x: view.x + Math.sin(a) * 0.55, y: hy + 0.3 + Math.random() * 1.4, z: view.z + Math.cos(a) * 0.55, vy: 0.15, sx: 0.035, sy: 0.07, sz: 0.035, mode: 2, life: 0.6, color: '#8fc8e8' });
+  }
+  if (f.leech > 0 && Math.random() < dt * 10) {
+    const a = Math.random() * 6.28;
+    fx.glow.add({ x: view.x + Math.sin(a) * 0.9, y: hy + 0.6 + Math.random(), z: view.z + Math.cos(a) * 0.9, vx: -Math.sin(a) * 1.4, vz: -Math.cos(a) * 1.4, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.55, color: '#b0202a' });
+  }
+  if (rolling) fx.glow.add({ x: view.x, y: hy + 0.5, z: view.z, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.35, color: '#c8b890' });
+  if (f.whirl > 0 && Math.random() < dt * 20) {
+    const a = Math.random() * 6.28;
+    fx.solid.add({ x: view.x + Math.sin(a) * 1.4, y: hy + 0.1, z: view.z + Math.cos(a) * 1.4, vx: Math.cos(a) * 3, vy: rnd01() * 2, vz: -Math.sin(a) * 3, sx: 0.06, sy: 0.06, sz: 0.06, life: 0.6, color: '#4a3a28' });
+  }
+  healT -= dt;
+  if (healAcc >= 1 && healT <= 0) {
+    overlay.pop(view.x, hy + 2.3, view.z, `+${Math.round(healAcc)}`, 'heal');
+    healAcc = 0;
+    healT = 0.4;
+  }
+  if (skillPop > 0) skillPop -= dt;
+}
+const rnd01 = () => Math.random();
+
 function attackPhase(timer: number, period: number, engaged: boolean): { wind: number; strike: number } {
   if (!engaged) return { wind: -1, strike: timer < 0.3 ? timer / 0.3 : -1 };
   const W = Math.min(0.32, period * 0.45);
@@ -622,6 +697,10 @@ function render(dt: number, alpha: number, t: number): void {
   const fin = combo.hits.length > 1 && shown === combo.hits[combo.hits.length - 1];
   const finisher = fin ? (shown.shape === 'circle' ? (shown.ahead ? 'smash' : 'circle') : shown.shape === 'line' ? 'line' : shown.shape === 'cone' ? 'cone' : undefined) : undefined;
   const castT = h.castTimer + alpha * tick;
+  const sk = h.castSkill;
+  const whirling = h.mode === 'whirl' || h.fx.whirl > 0;
+  const rolling = h.fx.roll > 0 || h.mode === 'roll';
+  const castAnim = !whirling && !rolling && sk !== 'bash' && sk !== '' && castT < 0.6;
   const pose: Pose = {
     t,
     phase: view.phase,
@@ -629,16 +708,28 @@ function render(dt: number, alpha: number, t: number): void {
     wind: ap.wind,
     strike: ap.strike,
     variant: ap.wind >= 0 ? view.swings + 1 : view.swings,
-    cast: castT < 0.6 ? castT / 0.6 : -1,
+    cast: castAnim ? castT / 0.6 : -1,
     hurt: h.hurt < 0.25 ? 1 - h.hurt / 0.25 : 0,
     dead: h.respawn > 0 ? 1 - h.respawn / BALANCE.hero.respawnTime : 0,
     feet,
     shield: !!h.equipment.offhand && !isTwoHanded(h.equipment.weapon) && h.equipment.offhand.base !== 'tome',
     finisher,
-    spin: finisher === 'circle' && ap.strike >= 0 ? -Math.min(1, ap.strike * 1.6) * Math.PI * 2 : 0,
+    spin: whirling ? -(t * 16) % (Math.PI * 2) : finisher === 'circle' && ap.strike >= 0 ? -Math.min(1, ap.strike * 1.6) * Math.PI * 2 : 0,
+    roll: rolling ? Math.min(1, 1 - Math.max(0, h.fx.roll - alpha * tick) / SKILL.roll.time) : -1,
   };
+  if (whirling) {
+    pose.wind = -1;
+    pose.strike = 0.25;
+    pose.finisher = 'circle';
+    pose.speed = Math.min(pose.speed, 0.4);
+  } else if (sk === 'bash' && castT < 0.45) {
+    pose.wind = -1;
+    pose.strike = castT / 0.45;
+    pose.finisher = 'line';
+  }
   animate(hero, pose);
   updateAura(dt, t, hy);
+  updateSkillFx(dt, t, hy, rolling);
   flash(hero, h.hurt < 0.1 ? 0.5 : 0);
   lantern.position.set(view.x, hy + 1.2, view.z);
   // Weak fill from the camera side so faces and chest gear read

@@ -1,9 +1,11 @@
 // The simulation: a plain, serialisable state advanced in fixed ticks on a 2D ground plane (x, z).
 // No DOM, no rendering – the view only reads the state and the returned events.
 
-import { BALANCE, BOSS, ELITE, ELITE_FX, ENCOUNTERS, MONSTER_BY_ID, ROLES, SPELLS, STAGE, SWARM, ZONES, curve, type BossSkill, type EliteAffix, type EncounterType, type HitShape, type MonsterShape, type Role, type SpellId, type ZoneDef } from './data';
+import { BALANCE, BOSS, ELITE, ELITE_FX, ENCOUNTERS, MONSTER_BY_ID, ROLES, STAGE, SWARM, ZONES, curve, type BossSkill, type EliteAffix, type EncounterType, type HitShape, type MonsterShape, type Role, type ZoneDef } from './data';
 import { comboOf, heroTick } from './hero';
-import { BASE_BY_ID, gearStats, isTwoHanded, makeItem, rollRarity, salvageValue, slotsFor, type Equipment, type Item, type Slot } from './items';
+import { SKILL, SKILLS, type SkillId } from './skills';
+import { MAX_RULES, defaultTactics, validRule, type Rule, type Stance, type Tactics } from './tactics';
+import { BASE_BY_ID, activeSkills, gearStats, isTwoHanded, makeItem, rollRarity, salvageValue, slotsFor, type Equipment, type Item, type Slot } from './items';
 import { chance, int, rand, range } from './rng';
 import { pathZ, type Biome } from './world';
 
@@ -38,10 +40,13 @@ export interface Hero {
   engaged: boolean;
   /** Seconds since the last attack (drives attack timing + swing animation). */
   attackTimer: number;
-  /** Seconds since the last spell cast. */
+  /** Seconds since the last skill cast, and which skill. */
   castTimer: number;
-  castSpell: SpellId | '';
-  cooldowns: Record<SpellId, number>;
+  castSkill: SkillId | '';
+  /** Seconds until a skill is ready again (missing = ready). */
+  cd: Partial<Record<SkillId, number>>;
+  /** Running effects: whirlwind channel, dodge roll (and its direction), lifesteal, ice shield, retreat. */
+  fx: HeroFx;
   /** > 0 while dead: seconds until respawn. */
   respawn: number;
   /** Seconds since last hit taken (for flash / recoil). */
@@ -61,7 +66,26 @@ export interface Hero {
   idle: number;
 }
 
-export type HeroMode = 'walk' | 'fight' | 'dodge' | 'kite' | 'retreat' | 'hold' | 'cast';
+export type HeroMode = 'walk' | 'fight' | 'dodge' | 'kite' | 'retreat' | 'hold' | 'cast' | 'whirl' | 'roll';
+
+export interface HeroFx {
+  /** Whirlwind: seconds left, time to the next pulse. */
+  whirl: number;
+  pulse: number;
+  /** Dodge roll: seconds left and direction. */
+  roll: number;
+  rdx: number;
+  rdz: number;
+  /** Lifesteal seconds left. */
+  leech: number;
+  /** Ice shield: life it still absorbs, seconds left. */
+  shield: number;
+  shieldT: number;
+  /** Max life when the buffs were cast (cap for lifesteal). */
+  cap: number;
+  /** Seconds spent retreating (a budget: after a while the hero turns and fights again). */
+  away: number;
+}
 
 export interface Enemy {
   id: number;
@@ -173,7 +197,7 @@ export interface Hazard {
 }
 
 export interface PendingSpell {
-  spell: SpellId;
+  spell: SkillId;
   x: number;
   z: number;
   t: number;
@@ -202,7 +226,13 @@ export type Command =
   | { kind: 'salvage'; id: number }
   | { kind: 'salvageWorse' }
   | { kind: 'seen' }
-  | { kind: 'autoBoss'; on: boolean };
+  | { kind: 'autoBoss'; on: boolean }
+  | { kind: 'tactic'; index: number; rule: Rule }
+  | { kind: 'tacticAdd' }
+  | { kind: 'tacticDel'; index: number }
+  | { kind: 'tacticMove'; index: number; dir: -1 | 1 }
+  | { kind: 'tacticReset' }
+  | { kind: 'stance'; stance: Stance };
 
 export interface GameState {
   version: 5;
@@ -249,10 +279,18 @@ export interface GameState {
   seenId: number;
   /** Last items found (newest first). */
   log: LootEntry[];
+  /** The player's rules for the auto-pilot. */
+  tactics: Tactics;
 }
 
 export type GameEvent =
-  | { kind: 'hit'; target: 'hero' | number; amount: number; crit: boolean; spell?: SpellId; from?: number; x?: number; z?: number }
+  | { kind: 'hit'; target: 'hero' | number; amount: number; crit: boolean; spell?: SkillId | 'steam'; from?: number; x?: number; z?: number }
+  | { kind: 'skill'; id: SkillId; x: number; z: number; tx: number; tz: number; facing: number }
+  | { kind: 'chain'; points: [number, number][] }
+  | { kind: 'steam'; x: number; z: number; radius: number }
+  | { kind: 'pulse'; x: number; z: number; radius: number; n: number }
+  | { kind: 'heal'; amount: number }
+  | { kind: 'absorb'; amount: number }
   | { kind: 'attack'; weapon: string; hit: number; last: boolean; shape: HitShape; x: number; z: number; facing: number; range: number; width: number; n: number; ahead?: number; dash?: number }
   | { kind: 'dodged'; x: number; z: number }
   | { kind: 'encounter'; type: EncounterType; title: string; count: number; dirs: number[] }
@@ -273,8 +311,8 @@ export type GameEvent =
   | { kind: 'slam'; id: number; x: number; z: number; radius: number }
   | { kind: 'bossDown'; id: number; name: string; zone: number }
   | { kind: 'zone'; zone: number; biome: Biome }
-  | { kind: 'cast'; spell: SpellId; x: number; z: number }
-  | { kind: 'impact'; spell: SpellId; x: number; z: number; radius: number }
+  | { kind: 'cast'; spell: SkillId; x: number; z: number }
+  | { kind: 'impact'; spell: SkillId; x: number; z: number; radius: number }
   | { kind: 'loot'; item: Item; action: LootAction; scrapped?: Item; gold: number; shards: number; x: number; z: number }
   | { kind: 'equip'; slot: Slot; item?: Item }
   | { kind: 'salvage'; items: Item[]; gold: number; shards: number }
@@ -322,8 +360,14 @@ export function power(level: number, eq: Equipment, danger: number): number {
   const hit = curve(M.damage, danger);
   const ehp = (s.maxLife + s.regen * 8) / (1 - s.armour / (s.armour + 5 * hit));
   const avg = (s.damageMin + s.damageMax) / 2;
-  const spells = (avg * (SPELLS.meteor.mult / SPELLS.meteor.cooldown) * 2 + (avg * SPELLS.frost.mult) / SPELLS.frost.cooldown * 2) * (1 + s.spell);
-  return (s.dps * (COMBO_AOE[eq.weapon?.base ?? 'fists'] ?? 1) + spells) * ehp;
+  let skillDps = 0;
+  let guard = 1;
+  for (const id of activeSkills(eq)) {
+    const k = SKILLS[id];
+    skillDps += avg * k.dps * (k.spell ? 1 + s.spell : 1 + s.critChance * (s.critMulti - 1));
+    guard += k.ehp;
+  }
+  return (s.dps * (COMBO_AOE[eq.weapon?.base ?? 'fists'] ?? 1) + skillDps) * ehp * guard;
 }
 
 export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boolean } = {}): GameState {
@@ -338,8 +382,9 @@ export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boo
     engaged: false,
     attackTimer: 0,
     castTimer: 9,
-    castSpell: '',
-    cooldowns: { meteor: 2, frost: 0 },
+    castSkill: '',
+    cd: {},
+    fx: { whirl: 0, pulse: 0, roll: 0, rdx: 0, rdz: 0, leech: 0, shield: 0, shieldT: 0, cap: 0, away: 0 },
     respawn: 0,
     hurt: 9,
     hurtDir: 0,
@@ -382,11 +427,14 @@ export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boo
     bag: [],
     seenId: 0,
     log: [],
+    tactics: defaultTactics(),
   };
   hero.equipment.weapon = makeItem(s, 1, { base: 'sword', rarity: 0, tier: 0 });
   // Starter cloak from its own rng so the main sequence stays as before
   const kit = { rng: seed ^ 0x5eed, nextId: s.nextId };
   hero.equipment.cloak = makeItem(kit, 1, { base: 'travel', rarity: 0, tier: 0 });
+  // The starter cloak teaches the dodge roll
+  hero.equipment.cloak.skill = 'roll';
   s.nextId = kit.nextId;
   hero.life = heroStats(1, hero.equipment).maxLife;
   return s;
@@ -643,10 +691,18 @@ export function hurtHero(s: GameState, raw: number, from: Source, armour: number
     events.push({ kind: 'dodged', x: h.x, z: h.z });
     return false;
   }
-  const amount = Math.max(1, Math.round(mitigate(raw, armour)));
+  let amount = Math.max(1, Math.round(mitigate(raw, armour)));
+  h.hurtDir = Math.atan2(h.x - from.x, h.z - from.z);
+  // Ice shield swallows damage first
+  if (h.fx.shield > 0) {
+    const a = Math.min(h.fx.shield, amount);
+    h.fx.shield -= a;
+    amount -= a;
+    events.push({ kind: 'absorb', amount: a });
+    if (amount <= 0) return false;
+  }
   h.life -= amount;
   h.hurt = 0;
-  h.hurtDir = Math.atan2(h.x - from.x, h.z - from.z);
   events.push({ kind: 'hit', target: 'hero', amount, crit: false, from: from.id });
   const e = from as Partial<Enemy>;
   if (e.affix === 'vampiric' && e.dead === 0 && e.life !== undefined) {
@@ -853,6 +909,32 @@ export function command(s: GameState, c: Command): GameEvent[] {
       // Waiting for the boss but no longer wanted: back to farming the last stage
       if (!c.on && inBossFight(s) && !s.bossId) setStage(s, s.zone, STAGE.perZone, events);
       return events;
+    case 'tactic': {
+      const r = validRule(c.rule);
+      if (!r || !s.tactics.rules[c.index]) return refuse('Ungültige Regel.');
+      s.tactics.rules[c.index] = r;
+      return events;
+    }
+    case 'tacticAdd':
+      if (s.tactics.rules.length >= MAX_RULES) return refuse(`Höchstens ${MAX_RULES} Regeln.`);
+      s.tactics.rules.push({ on: true, cond: 'always', n: 0, act: 'auto' });
+      return events;
+    case 'tacticDel':
+      if (s.tactics.rules[c.index]) s.tactics.rules.splice(c.index, 1);
+      return events;
+    case 'tacticMove': {
+      const j = c.index + c.dir;
+      const r = s.tactics.rules;
+      if (!r[c.index] || !r[j]) return events;
+      [r[c.index], r[j]] = [r[j], r[c.index]];
+      return events;
+    }
+    case 'tacticReset':
+      s.tactics = defaultTactics();
+      return events;
+    case 'stance':
+      if (c.stance === 'hold' || c.stance === 'push' || c.stance === 'kite') s.tactics.stance = c.stance;
+      return events;
   }
 }
 
@@ -915,12 +997,18 @@ export function killEnemy(s: GameState, e: Enemy, events: GameEvent[]): void {
 }
 
 /** Hurt an enemy (armour applies). Knockback / stun are applied by the caller. */
-export function damageEnemy(s: GameState, e: Enemy, raw: number, crit: boolean, events: GameEvent[], spell?: SpellId): void {
+export function damageEnemy(s: GameState, e: Enemy, raw: number, crit: boolean, events: GameEvent[], spell?: SkillId | 'steam'): void {
   if (e.dead > 0) return;
   const amount = Math.max(1, Math.round(mitigate(raw, e.armour)));
   e.life -= amount;
   e.hurt = 0;
   events.push({ kind: 'hit', target: e.id, amount, crit, spell, x: e.x, z: e.z });
+  const h = s.hero;
+  if (h.fx.leech > 0 && h.life < h.fx.cap) {
+    const heal = Math.min(h.fx.cap - h.life, Math.min(amount, e.maxLife) * SKILL.leech.rate);
+    h.life += heal;
+    if (heal >= 1) events.push({ kind: 'heal', amount: Math.round(heal) });
+  }
   if (e.life <= 0) killEnemy(s, e, events);
 }
 
@@ -936,55 +1024,6 @@ export function knock(e: Enemy, fx: number, fz: number, impulse: number): void {
 }
 
 export const dist = (ax: number, az: number, bx: number, bz: number) => Math.hypot(ax - bx, az - bz);
-
-/** Hero spells (meteor, frost nova) – automatic, unlocked by level. */
-export function castSpells(s: GameState, alive: Enemy[], stats: HeroStats, events: GameEvent[]): boolean {
-  const h = s.hero;
-  if (h.castTimer < 0.6) return false;
-  const avg = (stats.damageMin + stats.damageMax) / 2;
-  const ready = alive.filter((e) => e.age >= M.emerge);
-  // Frost nova: when crowded
-  const fr = SPELLS.frost;
-  if (h.level >= fr.unlock && h.cooldowns.frost <= 0) {
-    const near = ready.filter((e) => dist(e.x, e.z, h.x, h.z) <= fr.radius);
-    if (near.length >= 2 || near.some((e) => e.champion)) {
-      h.cooldowns.frost = fr.cooldown;
-      h.castTimer = 0;
-      h.castSpell = 'frost';
-      events.push({ kind: 'cast', spell: 'frost', x: h.x, z: h.z });
-      events.push({ kind: 'impact', spell: 'frost', x: h.x, z: h.z, radius: fr.radius });
-      for (const e of near) {
-        e.chill = H.chill.time;
-        damageEnemy(s, e, avg * fr.mult * (1 + stats.spell) * range(s, 0.9, 1.1), false, events, 'frost');
-      }
-      return true;
-    }
-  }
-  // Meteor: onto the densest group
-  const me = SPELLS.meteor;
-  if (h.level >= me.unlock && h.cooldowns.meteor <= 0 && ready.length) {
-    let best: Enemy | undefined;
-    let bestN = -1;
-    for (const e of ready) {
-      if (dist(e.x, e.z, h.x, h.z) > 9) continue;
-      const n = ready.filter((o) => dist(o.x, o.z, e.x, e.z) <= me.radius).length + (e.champion ? 1 : 0);
-      if (n > bestN) {
-        bestN = n;
-        best = e;
-      }
-    }
-    if (best) {
-      h.cooldowns.meteor = me.cooldown;
-      h.castTimer = 0;
-      h.castSpell = 'meteor';
-      h.facing = Math.atan2(best.x - h.x, best.z - h.z);
-      s.pending.push({ spell: 'meteor', x: best.x, z: best.z, t: me.delay, damage: avg * me.mult * (1 + stats.spell) });
-      events.push({ kind: 'cast', spell: 'meteor', x: best.x, z: best.z });
-      return true;
-    }
-  }
-  return false;
-}
 
 export function moveToward(o: { x: number; z: number }, tx: number, tz: number, d: number): number {
   const dx = tx - o.x;
@@ -1220,9 +1259,16 @@ export function step(s: GameState): GameEvent[] {
   s.time += dt;
   h.hurt += dt;
   h.castTimer += dt;
-  h.cooldowns.meteor -= dt;
-  h.cooldowns.frost -= dt;
+  for (const k in h.cd) {
+    const id = k as SkillId;
+    const v = (h.cd[id] ?? 0) - dt;
+    if (v <= 0) delete h.cd[id];
+    else h.cd[id] = v;
+  }
   if (h.iframe > 0) h.iframe -= dt;
+  const f = h.fx;
+  if (f.leech > 0) f.leech -= dt;
+  if (f.shieldT > 0 && (f.shieldT -= dt) <= 0) f.shield = 0;
 
   // Corpses shatter and vanish.
   for (const e of s.enemies) {
@@ -1246,6 +1292,7 @@ export function step(s: GameState): GameEvent[] {
       s.shots = [];
       s.hazards = [];
       s.bossId = 0;
+      h.fx = { whirl: 0, pulse: 0, roll: 0, rdx: 0, rdz: 0, leech: 0, shield: 0, shieldT: 0, cap: 0, away: 0 };
       // Defeat: back to the last stage (boss) or one stage back (never into the previous biome)
       setStage(s, s.zone, inBossFight(s) ? STAGE.perZone : Math.max(1, s.stage - 1), events);
       s.travel = 0;
@@ -1255,16 +1302,28 @@ export function step(s: GameState): GameEvent[] {
     return events;
   }
 
-  // Delayed spell impacts (meteor)
+  // Delayed spell impacts (meteor). Fire on a frozen enemy: steam explosion.
   for (const p of s.pending) {
     p.t -= dt;
     if (p.t > 0) continue;
-    const sp = SPELLS[p.spell];
+    const sp = SKILLS[p.spell];
     events.push({ kind: 'impact', spell: p.spell, x: p.x, z: p.z, radius: sp.radius });
+    let steam: Enemy | undefined;
     for (const e of s.enemies) {
       if (e.dead === 0 && e.age >= 0 && dist(e.x, e.z, p.x, p.z) <= sp.radius) {
+        if (!steam && e.chill > 0) steam = e;
         damageEnemy(s, e, p.damage * range(s, 0.9, 1.1), false, events, p.spell);
         knock(e, p.x, p.z, 3);
+      }
+    }
+    if (steam) {
+      const R = SKILL.steam.radius;
+      events.push({ kind: 'steam', x: steam.x, z: steam.z, radius: R });
+      for (const e of s.enemies) {
+        if (e.dead > 0 || e.age < 0 || dist(e.x, e.z, steam.x, steam.z) > R + radiusOf(e)) continue;
+        e.chill = 0;
+        damageEnemy(s, e, p.damage * (SKILL.steam.mult / sp.mult) * range(s, 0.9, 1.1), false, events, 'steam');
+        knock(e, steam.x, steam.z, 4);
       }
     }
   }

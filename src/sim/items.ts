@@ -2,6 +2,7 @@
 // Items are plain JSON objects; generation only uses the seeded rng in the game state.
 
 import { chance, int, pick, rand, range, type HasRng } from './rng';
+import { BASE_SKILL, SKILL_CHANCE, SKILL_ORDER, SKILL_SLOTS, SKILL_SOURCES, type SkillId } from './skills';
 
 /** Where an item goes: rings fit both ring slots. */
 export type ItemSlot = 'head' | 'neck' | 'ears' | 'ring' | 'chest' | 'cloak' | 'gloves' | 'legs' | 'feet' | 'weapon' | 'offhand' | 'aura';
@@ -182,16 +183,18 @@ interface UniqueDef {
   affixes: [StatKey, number][]; // multipliers on the normal affix roll
   /** Fixed signature look. */
   mods: ModId[];
+  /** Granted skill (otherwise the base type's). */
+  skill?: SkillId;
 }
 export const UNIQUES: readonly UniqueDef[] = [
-  { name: 'Grabesruh', base: 'sword', affixes: [['dmgPct', 2.2], ['life', 1.2], ['crit', 1.5]], mods: ['runes', 'frost'] },
-  { name: 'Wächterhammer', base: 'mace', affixes: [['dmg', 1.8], ['armour', 2], ['regen', 1.6]], mods: ['gilded', 'spiked'] },
-  { name: 'Mondsichel', base: 'staff', affixes: [['spell', 2.4], ['aspd', 1.5], ['life', 1]], mods: ['runes', 'gems'] },
-  { name: 'Krone der Asche', base: 'horned', affixes: [['spell', 1.5], ['life', 1.6], ['critDmg', 1.6]], mods: ['charred', 'flame'] },
-  { name: 'Hautwandler', base: 'leather', affixes: [['life', 2.5], ['regen', 2], ['aspd', 1.2]], mods: ['patched', 'bone'] },
-  { name: 'Blutschwur', base: 'ring', affixes: [['dmg', 1.6], ['critDmg', 2], ['life', 1]], mods: ['gems'] },
-  { name: 'Sternenhut', base: 'wizard', affixes: [['spell', 2.2], ['crit', 1.4], ['life', 1]], mods: ['runes', 'gems', 'holes'] },
-  { name: 'Mantel der Gehenkten', base: 'rag', affixes: [['life', 1.8], ['move', 2], ['regen', 1.5]], mods: ['tattered', 'holes', 'charred'] },
+  { name: 'Grabesruh', base: 'sword', affixes: [['dmgPct', 2.2], ['life', 1.2], ['crit', 1.5]], mods: ['runes', 'frost'], skill: 'whirl' },
+  { name: 'Wächterhammer', base: 'mace', affixes: [['dmg', 1.8], ['armour', 2], ['regen', 1.6]], mods: ['gilded', 'spiked'], skill: 'shout' },
+  { name: 'Mondsichel', base: 'staff', affixes: [['spell', 2.4], ['aspd', 1.5], ['life', 1]], mods: ['runes', 'gems'], skill: 'chain' },
+  { name: 'Krone der Asche', base: 'horned', affixes: [['spell', 1.5], ['life', 1.6], ['critDmg', 1.6]], mods: ['charred', 'flame'], skill: 'meteor' },
+  { name: 'Hautwandler', base: 'leather', affixes: [['life', 2.5], ['regen', 2], ['aspd', 1.2]], mods: ['patched', 'bone'], skill: 'leech' },
+  { name: 'Blutschwur', base: 'ring', affixes: [['dmg', 1.6], ['critDmg', 2], ['life', 1]], mods: ['gems'], skill: 'leech' },
+  { name: 'Sternenhut', base: 'wizard', affixes: [['spell', 2.2], ['crit', 1.4], ['life', 1]], mods: ['runes', 'gems', 'holes'], skill: 'nova' },
+  { name: 'Mantel der Gehenkten', base: 'rag', affixes: [['life', 1.8], ['move', 2], ['regen', 1.5]], mods: ['tattered', 'holes', 'charred'], skill: 'roll' },
   { name: 'Herz der Glut', base: 'ember', affixes: [['dmgPct', 1.6], ['spell', 1.6], ['life', 1]], mods: ['flame'] },
 ];
 
@@ -216,6 +219,8 @@ export interface Item {
   look: number;
   /** Appearance modifiers (procedural look, named in the item name). */
   mods?: ModId[];
+  /** Skill the item grants while worn ("Gewährt: …"). */
+  skill?: SkillId;
 }
 
 // ------------------------------------------------------------------ appearance modifiers
@@ -300,7 +305,7 @@ const ENDINGS: Record<Gender, string> = { m: 'er', f: 'e', n: 'es', p: 'e' };
 export const adj = (stem: string, g: Gender) => stem + ENDINGS[g];
 
 /** 13 slots instead of 8: every roll is a bit weaker so the balance targets hold. */
-export const AFFIX_K = 0.8;
+export const AFFIX_K = 0.75;
 
 function affixValue(a: AffixDef, level: number, q: number): number {
   const v = (a.base + a.perLevel * level) * q * AFFIX_K;
@@ -376,11 +381,19 @@ export function makeItem(s: HasRng & { nextId: number }, level: number, opts: Ma
     item.name = u.name;
     item.mods = [...u.mods];
     implicits(item, ub);
+    const sk = u.skill ?? BASE_SKILL[ub.id];
+    if (sk) item.skill = sk;
     for (const [key, k] of u.affixes) item.affixes.push([key, affixValue(AFFIX_BY_KEY[key], level, k * range(s, 0.85, 1))]);
     return item;
   }
 
   implicits(item, b);
+  // Skills: fixed on auras and shields, a chance on other carriers (more on better items)
+  const fixed = BASE_SKILL[b.id];
+  const pool = b.id === 'tome' || b.slot !== 'offhand' ? SKILL_SOURCES[b.slot] : undefined;
+  const roll = rand(s);
+  if (fixed) item.skill = fixed;
+  else if (pool && roll < SKILL_CHANCE[rarity]) item.skill = pool[Math.floor(rand(s) * pool.length)];
   const mods = opts.mods ?? rollMods(b, rarity, tier, item.look);
   if (mods.length) item.mods = mods;
   const words = namedMods(item).map((m) => adj(MODS[m].word, b.gender));
@@ -454,4 +467,17 @@ export function gearStats(eq: Equipment): GearStats {
 /** Gold and shards for salvaging an item. */
 export function salvageValue(it: Item): { gold: number; shards: number } {
   return { gold: Math.round((2 + it.level * 0.8) * [1, 2.5, 6, 12][it.rarity]), shards: [1, 2, 5, 12][it.rarity] };
+}
+
+/** The hero's skills: distinct skills of the worn items in slot order, at most four. */
+export function activeSkills(eq: Equipment): SkillId[] {
+  const out: SkillId[] = [];
+  const two = isTwoHanded(eq.weapon);
+  for (const slot of SKILL_ORDER) {
+    const it = eq[slot];
+    if (!it?.skill || (slot === 'offhand' && two) || out.includes(it.skill)) continue;
+    out.push(it.skill);
+    if (out.length >= SKILL_SLOTS) break;
+  }
+  return out;
 }

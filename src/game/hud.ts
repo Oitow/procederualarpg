@@ -3,8 +3,10 @@
 // (paper doll with all 13 slots, bag with filters, item card with comparison, stats). All text German.
 // Equipment changes go through the sim as commands (`actions.command`).
 
-import { ACT_NAMES, BALANCE, SPELLS, STAGE, type SpellId } from '../sim/data';
-import { BASE_BY_ID, ITEM_SLOT_NAMES, MODS, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
+import { ACT_NAMES, BALANCE, COMBOS, STAGE } from '../sim/data';
+import { BASE_BY_ID, ITEM_SLOT_NAMES, MODS, RARITY_NAMES, SLOT_NAMES, SLOTS, STAT_LABELS, activeSkills, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
+import { SKILLS, SKILL_IDS, SKILL_SLOTS, type SkillId } from '../sim/skills';
+import { COND_IDS, CONDS, MAX_RULES, MOVE_ACTS, STANCES, TARGET_ACTS, actLabel, type ActId, type CondId, type Rule, type Stance } from '../sim/tactics';
 import { BAG_SIZE, actOf, heroStats, inBossFight, upgrade, withItem, zoneDef, type Command, type GameEvent, type GameState, type HeroStats } from '../sim/sim';
 import { BIOME_NAMES } from '../sim/world';
 import { AURA_COLORS, RARITY_COLORS } from './gear';
@@ -48,14 +50,17 @@ export function itemLines(it: Item): string {
   if (b.spell) lines.push(STAT_LABELS.spell(b.spell));
   if (b.crit) lines.push(STAT_LABELS.crit(b.crit));
   if (it.implicit) lines.push(STAT_LABELS[it.implicit[0]](it.implicit[1]));
-  return lines.map(esc).join('<br>');
+  if (it.slot === 'weapon' && COMBOS[it.base]) lines.push(`Kampfstil: ${COMBOS[it.base].name}`);
+  const out = lines.map(esc);
+  if (it.skill) out.push(`<span class="grant" style="--c:${SKILLS[it.skill].color}">Gewährt: <b>${esc(SKILLS[it.skill].name)}</b></span>`);
+  return out.join('<br>');
 }
 
 export class Hud {
   private el: Record<string, HTMLElement> = {};
   private last = new Map<string, string>();
   private open = false;
-  private tab: 'doll' | 'bag' | 'stats' = 'doll';
+  private tab: 'doll' | 'bag' | 'tac' | 'stats' = 'doll';
   private sel: Sel = { kind: 'slot', slot: 'weapon' };
   private filter: ItemSlot | '' = '';
   private sort: 'new' | 'rarity' | 'slot' | 'level' = 'new';
@@ -88,8 +93,8 @@ export class Hud {
       </div>
       <footer class="bottom">
         <div class="orb" title="Leben"><i id="h-life"></i><span id="h-lifeT"></span></div>
-        <div class="spells">
-          ${(['meteor', 'frost'] as SpellId[]).map((id) => `<div class="spell ${id}" id="sp-${id}"><i></i><span>${SPELLS[id].name}</span></div>`).join('')}
+        <div class="spells" id="skillbar" aria-label="Fertigkeiten">
+          ${Array.from({ length: SKILL_SLOTS }, (_, i) => `<div class="spell" id="sk-${i}"><i></i><span></span></div>`).join('')}
         </div>
         <div class="btns">
           <button id="b-speed" aria-label="Spieltempo">1×</button>
@@ -103,6 +108,7 @@ export class Hud {
             <div class="tabs" role="tablist">
               <button data-tab="doll" role="tab">Held</button>
               <button data-tab="bag" role="tab" id="t-bag">Tasche</button>
+              <button data-tab="tac" role="tab">Taktik</button>
               <button data-tab="stats" role="tab">Werte</button>
             </div>
             <button id="b-close" aria-label="Schließen">✕</button>
@@ -129,6 +135,7 @@ export class Hud {
       const t = e.target as HTMLSelectElement;
       if (t.id === 'f-slot') this.filter = t.value as ItemSlot | '';
       if (t.id === 'f-sort') this.sort = t.value as typeof this.sort;
+      if (t.dataset.tac) this.tacChange(t.dataset.tac, Number(t.dataset.i), t.value);
       this.panelDirty = true;
     });
   }
@@ -136,12 +143,14 @@ export class Hud {
   private onClick(e: Event): void {
     const t = e.target as HTMLElement;
     if (t === this.el.panel) return this.toggle(false);
-    const b = t.closest<HTMLElement>('[data-tab],[data-slot],[data-id],[data-act]');
+    if (t.tagName === 'SELECT' || t.tagName === 'OPTION') return;
+    const b = t.closest<HTMLElement>('[data-tab],[data-slot],[data-id],[data-act],[data-tac]');
     if (!b) return;
     const d = b.dataset;
-    if (d.tab) {
+    if (d.tac) this.tacClick(d.tac, Number(d.i));
+    else if (d.tab) {
       this.tab = d.tab as typeof this.tab;
-      if (this.tab === 'stats') this.sel = null;
+      if (this.tab === 'stats' || this.tab === 'tac') this.sel = null;
     } else if (d.slot) this.sel = { kind: 'slot', slot: d.slot as Slot };
     else if (d.id) this.sel = { kind: 'bag', id: Number(d.id) };
     else if (d.act) this.act(d.act, d.arg);
@@ -238,12 +247,12 @@ export class Hud {
           const better = upgrade(s, e.item).ratio > 1.0001;
           if (better || e.item.rarity >= 1) this.toast(`${name} <small>${better ? '<span class="up">▲ besser</span>' : 'in die Tasche'}</small>`, better ? 'eq' : '');
         }
-        this.panelDirty = true;
+        if (this.tab !== 'tac') this.panelDirty = true;
         this.badgeDirty = true;
       } else if (e.kind === 'levelup') this.toast(`<b class="gold">Stufe ${e.level}!</b>`, 'eq');
       else if (e.kind === 'stage' && e.stage > 1 && e.stage <= STAGE.perZone && !s.hero.respawn) this.toast(`Etappe <b class="gold">${e.stage}/${STAGE.perZone}</b> <small>Gefahr ${s.danger}</small>`);
     }
-    if (events.some((e) => e.kind === 'levelup')) this.panelDirty = true;
+    if (events.some((e) => e.kind === 'levelup') && this.tab !== 'tac') this.panelDirty = true;
   }
 
   update(s: GameState): void {
@@ -262,16 +271,21 @@ export class Hud {
       this.el['h-life'].style.top = v;
     }
     this.set('h-lifeT', fmt(Math.ceil(h.life)));
-    for (const id of ['meteor', 'frost'] as SpellId[]) {
-      const sp = SPELLS[id];
-      const el = this.el[`sp-${id}`];
-      const locked = h.level < sp.unlock;
-      const k = locked ? 1 : Math.max(0, h.cooldowns[id]) / sp.cooldown;
-      const key = `${locked}|${k.toFixed(2)}`;
-      if (this.last.get(id) === key) continue;
-      this.last.set(id, key);
-      el.classList.toggle('locked', locked);
-      el.title = locked ? `${sp.name} – ab Stufe ${sp.unlock}` : sp.name;
+    const skills = activeSkills(h.equipment);
+    for (let i = 0; i < SKILL_SLOTS; i++) {
+      const id = skills[i];
+      const el = this.el[`sk-${i}`];
+      const sk = id ? SKILLS[id] : undefined;
+      const k = sk ? Math.max(0, h.cd[id!] ?? 0) / sk.cooldown : 1;
+      const on = !!id && ((id === 'whirl' && h.fx.whirl > 0) || (id === 'leech' && h.fx.leech > 0) || (id === 'ice' && h.fx.shield > 0) || (id === 'roll' && h.fx.roll > 0));
+      const key = `${id ?? ''}|${k.toFixed(2)}|${on}`;
+      if (this.last.get(`sk${i}`) === key) continue;
+      this.last.set(`sk${i}`, key);
+      el.classList.toggle('locked', !sk);
+      el.classList.toggle('on', on);
+      el.style.setProperty('--c', sk?.color ?? '#3a3832');
+      el.title = sk ? `${sk.name} – ${sk.desc}` : 'Freier Platz: Fertigkeiten kommen von Gegenständen';
+      (el.lastChild as HTMLElement).textContent = sk?.short ?? '—';
       (el.firstChild as HTMLElement).style.height = `${k * 100}%`;
     }
     this.el.dead.hidden = h.respawn <= 0;
@@ -327,8 +341,8 @@ export class Hud {
     this.el.panel.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === this.tab)));
     this.el['t-bag'].textContent = `Tasche ${s.bag.length}/${BAG_SIZE}`;
     if (this.sel?.kind === 'bag' && !s.bag.some((it) => this.sel?.kind === 'bag' && it.id === this.sel.id)) this.sel = null;
-    this.el.body.innerHTML = this.tab === 'doll' ? this.doll(s) : this.tab === 'bag' ? this.bag(s) : this.stats(s);
-    this.el.card.innerHTML = this.tab === 'stats' ? '' : this.card(s);
+    this.el.body.innerHTML = this.tab === 'doll' ? this.doll(s) : this.tab === 'bag' ? this.bag(s) : this.tab === 'tac' ? this.tactics(s) : this.stats(s);
+    this.el.card.innerHTML = this.tab === 'stats' || this.tab === 'tac' ? '' : this.card(s);
     this.el.body.scrollTop = sc;
   }
 
@@ -385,6 +399,94 @@ export class Hud {
       <h3>Letzte Beute</h3><ul class="log">${log}</ul>
       <div class="foot"><span>Splitter: ${fmt(s.shards)} · Tode: ${s.deaths} · Beste Gefahr: ${s.bestDanger}</span>
       <button class="restart" data-act="restart">${confirm ? 'Wirklich? Nochmal tippen' : 'Neues Spiel'}</button></div>`;
+  }
+
+  // ---------------------------------------------------------------- tactics tab
+
+  private tacClick(a: string, i: number): void {
+    const s = this.state;
+    if (!s) return;
+    const rules = s.tactics.rules;
+    if (a === 'toggle' && rules[i]) this.actions.command({ kind: 'tactic', index: i, rule: { ...rules[i], on: !rules[i].on } });
+    else if (a === 'up') this.actions.command({ kind: 'tacticMove', index: i, dir: -1 });
+    else if (a === 'down') this.actions.command({ kind: 'tacticMove', index: i, dir: 1 });
+    else if (a === 'del') this.actions.command({ kind: 'tacticDel', index: i });
+    else if (a === 'add') {
+      for (const e of this.actions.command({ kind: 'tacticAdd' })) if (e.kind === 'refused') this.toast(esc(e.reason), 'bad');
+    } else if (a === 'reset') {
+      if (performance.now() < this.confirmUntil) {
+        this.confirmUntil = 0;
+        this.actions.command({ kind: 'tacticReset' });
+      } else {
+        this.confirmUntil = performance.now() + 3000;
+        setTimeout(() => (this.panelDirty = true), 3000);
+      }
+    }
+    this.panelDirty = true;
+  }
+
+  private tacChange(what: string, i: number, value: string): void {
+    const s = this.state;
+    if (!s) return;
+    if (what === 'stance') {
+      this.actions.command({ kind: 'stance', stance: value as Stance });
+      return;
+    }
+    const r = s.tactics.rules[i];
+    if (!r) return;
+    const next: Rule = { ...r };
+    if (what === 'cond') {
+      next.cond = value as CondId;
+      const o = CONDS[next.cond].options;
+      next.n = o ? (o.includes(r.n) ? r.n : o[Math.floor(o.length / 2)]) : 0;
+    } else if (what === 'n') next.n = Number(value);
+    else if (what === 'act') next.act = value as ActId;
+    this.actions.command({ kind: 'tactic', index: i, rule: next });
+  }
+
+  private tactics(s: GameState): string {
+    const t = s.tactics;
+    const have = activeSkills(s.hero.equipment);
+    const worn = new Set(SLOTS.map((k) => s.hero.equipment[k]?.skill).filter(Boolean) as SkillId[]);
+    const opt = (v: string, label: string, cur: string) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+    const actOpts = (cur: ActId) =>
+      `<optgroup label="Fertigkeit">${opt('auto', actLabel('auto'), cur)}${SKILL_IDS.map((k) => opt(k, SKILLS[k].name + (have.includes(k) ? '' : ' (fehlt)'), cur)).join('')}</optgroup>` +
+      `<optgroup label="Bewegung">${(Object.keys(MOVE_ACTS) as ActId[]).map((k) => opt(k, actLabel(k), cur)).join('')}</optgroup>` +
+      `<optgroup label="Ziel">${(Object.keys(TARGET_ACTS) as ActId[]).map((k) => opt(k, actLabel(k), cur)).join('')}</optgroup>`;
+    const rows = t.rules
+      .map((r, i) => {
+        const c = CONDS[r.cond];
+        const missing = r.act in SKILLS && !have.includes(r.act as SkillId);
+        return `<li class="rule ${r.on ? '' : 'off'} ${missing ? 'miss' : ''}">
+          <button class="tog" data-tac="toggle" data-i="${i}" aria-pressed="${r.on}" aria-label="Regel ${i + 1} ${r.on ? 'aus' : 'an'}schalten">${r.on ? '✓' : ''}</button>
+          <div class="rb">
+            <div class="rl"><span>Wenn</span><select data-tac="cond" data-i="${i}" aria-label="Bedingung">${COND_IDS.map((k) => opt(k, CONDS[k].name, r.cond)).join('')}</select>${
+              c.options ? `<select class="num" data-tac="n" data-i="${i}" aria-label="Wert">${c.options.map((n) => opt(String(n), c.unit === '%' ? `${n} %` : `≥ ${n}`, String(r.n))).join('')}</select>` : ''
+            }</div>
+            <div class="rl"><span>dann</span><select data-tac="act" data-i="${i}" aria-label="Aktion">${actOpts(r.act)}</select></div>
+          </div>
+          <div class="ord">
+            <button data-tac="up" data-i="${i}" ${i ? '' : 'disabled'} aria-label="Nach oben">▲</button>
+            <button data-tac="down" data-i="${i}" ${i < t.rules.length - 1 ? '' : 'disabled'} aria-label="Nach unten">▼</button>
+            <button data-tac="del" data-i="${i}" aria-label="Löschen">✕</button>
+          </div>
+        </li>`;
+      })
+      .join('');
+    const skillRows = have.length
+      ? have.map((k) => `<li style="--c:${SKILLS[k].color}"><b>${esc(SKILLS[k].name)}</b> <small>${esc(SKILLS[k].desc)} · ${String(SKILLS[k].cooldown).replace('.', ',')} s</small></li>`).join('')
+      : '<li><small>Noch keine. Fertigkeiten kommen von Gegenständen („Gewährt: …“): Schilde, Auren, Zauberbücher und manche Rüstungsteile.</small></li>';
+    const extra = [...worn].filter((k) => !have.includes(k));
+    const confirm = performance.now() < this.confirmUntil;
+    return `<div class="tac">
+      <label class="stance">Grundhaltung <select data-tac="stance" aria-label="Grundhaltung">${(Object.keys(STANCES) as Stance[]).map((k) => opt(k, STANCES[k].name, t.stance)).join('')}</select></label>
+      <p class="note">${esc(STANCES[t.stance].desc)} Regeln gelten von oben nach unten – je Art (Fertigkeit, Bewegung, Ziel) die erste, die passt.</p>
+      <ol class="rules">${rows}</ol>
+      <div class="acts"><button data-tac="add" ${t.rules.length >= MAX_RULES ? 'disabled' : ''}>Regel hinzufügen</button><button data-tac="reset">${confirm ? 'Wirklich?' : 'Standard'}</button></div>
+      <h3>Fertigkeiten ${have.length}/${SKILL_SLOTS}</h3>
+      <ul class="sklist">${skillRows}</ul>
+      ${extra.length ? `<p class="note">Nicht aktiv (alle ${SKILL_SLOTS} Plätze belegt): ${extra.map((k) => esc(SKILLS[k].name)).join(', ')}</p>` : ''}
+    </div>`;
   }
 
   private card(s: GameState): string {
