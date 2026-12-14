@@ -251,24 +251,50 @@ function decorate(L: Layer, k: Look): void {
 // ------------------------------------------------------------------ helpers
 
 const S2 = Math.SQRT1_2;
-/** Box-like tube (4 corners) of width w and depth d; rings = [scale, y] from the hem up. */
-function boxTube(L: Layer, bone: THREE.Object3D, w: number, d: number, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { sub?: number; vsub?: number; lining?: THREE.Color | null; pos?: V3; tatterK?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
+/**
+ * Rounded body shell (torso, hips, hands, boots): an elliptic lathe of width w and depth d;
+ * rings = [scale, y] from the hem up. u = 0 is the front centre, 0.5 the back.
+ */
+function boxTube(L: Layer, bone: THREE.Object3D, w: number, d: number, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { seg?: number; vsub?: number; lining?: THREE.Color | null; pos?: V3; tatterK?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined; uRange?: [number, number] } = {}) {
   return lathe(L, bone, {
     tatterK: o.tatterK ?? 0.5,
-    seg: 4,
-    phase: Math.PI / 4,
-    sub: o.sub ?? 4,
+    seg: o.seg ?? 14,
     vsub: o.vsub ?? 2,
     rings: rings.map(([s, y]) => [s, y]),
-    sx: w * S2,
-    sz: d * S2,
+    sx: w / 2,
+    sz: d / 2,
     color: col(color),
     surface: sf,
     backColor: o.lining === undefined ? null : o.lining,
     pos: o.pos,
-    // u = 0 at the front centre, 0.5 at the back centre
-    paint: o.paint && ((u, v, p) => o.paint!((u + 0.125) % 1, v, p)),
+    paint: o.paint,
+    uRange: o.uRange,
   });
+}
+/** Round belt / band around a bone. */
+function band(L: Layer, bone: THREE.Object3D, w: number, d: number, y: number, h: number, color: THREE.Color | string, sf?: Surface) {
+  boxTube(L, bone, w, d, [[1, y - h / 2], [1.02, y], [1, y + h / 2]], color, sf, { vsub: 1 });
+}
+/**
+ * Skirt (robe, hauberk) as two halves on the skirt bones, so each half swings with its thigh.
+ * rings = [radius, y] in hip space from the hem up.
+ */
+function skirt(r: Rig, L: Layer, rings: [number, number][], o: { color: THREE.Color; lining: THREE.Color; sf: Surface; sz?: number; vsub?: number; seg?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined }) {
+  const bones = r.skirts ?? [r.hips, r.hips];
+  const dy = r.skirts ? 0.04 : 0;
+  for (let i = 0; i < 2; i++) {
+    lathe(L, bones[i], {
+      seg: o.seg ?? 16,
+      vsub: o.vsub ?? 4,
+      uRange: i === 1 ? [0, 0.5] : [0.5, 1],
+      rings: rings.map(([rad, y]) => [rad, y + dy]),
+      sz: o.sz ?? 0.8,
+      color: o.color,
+      backColor: o.lining,
+      surface: o.sf,
+      paint: o.paint && ((u, v, p) => o.paint!(i === 1 ? u * 0.5 : 0.5 + u * 0.5, v, p)),
+    });
+  }
 }
 /** Round tube (sleeves, trouser legs, boot shafts); rings = [radius, y] from the hem up. */
 function tube(L: Layer, bone: THREE.Object3D, rings: [number, number][], color: THREE.Color | string, sf: Surface | undefined, o: { seg?: number; sub?: number; vsub?: number; sz?: number; lining?: THREE.Color | null; pos?: V3; tatterK?: number; paint?: (u: number, v: number, p: THREE.Vector3) => THREE.Color | null | undefined } = {}) {
@@ -371,11 +397,11 @@ function head(r: Rig, L: Layer, it: Item, k: Look): void {
       if (k.rarity >= 2) L.glowBox(h, [0.22, 0.02, 0.02], [0, 0.2, 0.2], k.glow);
       break;
     case 'circlet':
-      lathe(L, h, { seg: 12, rings: [[0.152, 0.235], [0.154, 0.27]], color: m, surface: k.sf });
+      lathe(L, h, { seg: 12, rings: [[0.145, 0.235], [0.147, 0.27]], color: m, surface: k.sf });
       L.add(h, 'ico', [0.06, 0.06, 0.06], [0, 0.255, 0.16], k.rarity ? k.glow : '#9fe0ff', undefined, true);
       break;
     case 'crown':
-      lathe(L, h, { seg: 12, rings: [[0.158, 0.25], [0.162, 0.31]], color: m, surface: k.sf, backColor: k.lining });
+      lathe(L, h, { seg: 12, rings: [[0.15, 0.25], [0.155, 0.31]], color: m, surface: k.sf, backColor: k.lining });
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
         L.add(h, 'cone4', [0.06, 0.12, 0.03], [Math.sin(a) * 0.16, 0.36, Math.cos(a) * 0.16], m, [0, a, 0]);
@@ -390,7 +416,7 @@ function head(r: Rig, L: Layer, it: Item, k: Look): void {
 
 /** Necklace: points along a U over the chest (spine space). t in [-1, 1]. */
 function chainPoint(t: number, drop = 0.18): V3 {
-  return [0.135 * t, 0.35 + drop * t * t, 0.215 - 0.045 * Math.pow(Math.abs(t), 3)];
+  return [0.135 * t, 0.35 + drop * t * t, 0.18 - 0.045 * t * t];
 }
 
 function neck(r: Rig, L: Layer, it: Item, k: Look): void {
@@ -408,7 +434,7 @@ function neck(r: Rig, L: Layer, it: Item, k: Look): void {
         // Links are unlit-bright on one side so the gold glints against any armour
         L.add(sp, 'box', [0.075, 0.075, 0.045], [x, y, z], i % 2 ? deep : bright, [0, 0, Math.PI / 4], i % 2 === 0);
       }
-      L.add(sp, 'ico', [0.1, 0.1, 0.07], [0, 0.29, 0.22], k.rarity ? k.glow : bright, undefined, true);
+      L.add(sp, 'ico', [0.1, 0.1, 0.07], [0, 0.29, 0.19], k.rarity ? k.glow : bright, undefined, true);
       break;
     }
     case 'amulet': {
@@ -416,8 +442,8 @@ function neck(r: Rig, L: Layer, it: Item, k: Look): void {
         const t = (i / 8) * 2 - 1;
         L.box(sp, [0.03, 0.03, 0.03], chainPoint(t, 0.13), '#2a1e14');
       }
-      L.box(sp, [0.12, 0.13, 0.04], [0, 0.31, 0.215], k.main);
-      L.add(sp, 'ico', [0.07, 0.07, 0.05], [0, 0.31, 0.235], k.rarity ? k.glow : '#4ad8ff', undefined, true);
+      L.box(sp, [0.12, 0.13, 0.04], [0, 0.31, 0.18], k.main);
+      L.add(sp, 'ico', [0.07, 0.07, 0.05], [0, 0.31, 0.2], k.rarity ? k.glow : '#4ad8ff', undefined, true);
       break;
     }
     case 'bonechain': {
@@ -426,9 +452,9 @@ function neck(r: Rig, L: Layer, it: Item, k: Look): void {
         const [x, y, z] = chainPoint(t, 0.14);
         L.add(sp, 'cone4', [0.05, 0.09, 0.04], [x, y - 0.03, z], i % 2 ? k.main : k.hi, [Math.PI, 0, 0]);
       }
-      L.box(sp, [0.1, 0.09, 0.07], [0, 0.31, 0.22], k.hi);
-      L.glowBox(sp, [0.025, 0.02, 0.01], [0.022, 0.32, 0.258], '#ff3322');
-      L.glowBox(sp, [0.025, 0.02, 0.01], [-0.022, 0.32, 0.258], '#ff3322');
+      L.box(sp, [0.1, 0.09, 0.07], [0, 0.31, 0.185], k.hi);
+      L.glowBox(sp, [0.025, 0.02, 0.01], [0.022, 0.32, 0.222], '#ff3322');
+      L.glowBox(sp, [0.025, 0.02, 0.01], [-0.022, 0.32, 0.222], '#ff3322');
       break;
     }
   }
@@ -466,7 +492,7 @@ function chest(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): voi
   const sp = r.spine!;
   const [shR, shL] = r.shoulders;
   // Torso profile: [scale, y] from the hem up to the shoulders, then in towards the neck
-  const torso: [number, number][] = [[1.0, -0.05], [0.98, 0.18], [1.06, 0.4], [1.08, 0.54], [0.55, 0.62]];
+  const torso: [number, number][] = [[1.0, -0.05], [0.95, 0.16], [1.04, 0.38], [1.05, 0.5], [0.88, 0.6], [0.5, 0.65]];
   if (!it || !k) {
     // Linen shirt with short sleeves
     boxTube(L, sp, 0.42, 0.28, torso, LINEN, undefined, { vsub: 1 });
@@ -481,48 +507,48 @@ function chest(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): voi
   switch (it.base) {
     case 'robe': {
       boxTube(L, sp, 0.44, 0.3, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: (u, v) => (Math.abs(u - Math.round(u)) < 0.04 && v > 0.1 ? (trim ?? k.hi) : null) });
-      // Long skirt over the legs, wide sleeves
-      lathe(L, r.hips, { seg: 14, vsub: 5, rings: [[0.3, -0.62], [0.26, -0.3], [0.23, 0.04]], sz: 0.8, color: m, backColor: k.lining, surface: k.sf, paint: (_u, v) => (v < 0.08 ? (trim ?? k.dark) : null) });
-      L.box(r.hips, [0.47, 0.07, 0.32], [0, 0.04, 0], trim ?? k.dark);
+      // Long skirt over the legs (two halves that swing with the thighs), wide sleeves
+      skirt(r, L, [[0.31, -0.62], [0.26, -0.3], [0.23, 0.04]], { vsub: 5, color: m, lining: k.lining, sf: k.sf, paint: (_u, v) => (v < 0.08 ? (trim ?? k.dark) : null) });
+      band(L, r.hips, 0.48, 0.34, 0.04, 0.07, trim ?? k.dark);
       sleeve([[0.13, -0.3], [0.1, -0.1], [0.085, 0.05]], m, (_u, v) => (v < 0.15 ? (trim ?? k.dark) : null));
       break;
     }
     case 'leather': {
       boxTube(L, sp, 0.45, 0.31, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: (u, v) => (Math.abs(u - 0.05) < 0.025 && v > 0.15 && v < 0.85 ? k.dark : null) });
-      L.box(r.hips, [0.46, 0.09, 0.31], [0, 0.04, 0], k.dark);
-      L.box(r.hips, [0.08, 0.07, 0.02], [0, 0.04, 0.165], trim ?? '#b89a5a');
+      band(L, r.hips, 0.47, 0.33, 0.04, 0.09, k.dark);
+      L.box(r.hips, [0.08, 0.07, 0.03], [0, 0.04, 0.17], trim ?? '#b89a5a');
       sleeve([[0.085, -0.17], [0.09, 0.04]], new THREE.Color(LINEN));
-      for (const s of [shR, shL]) L.box(s, [0.2, 0.09, 0.21], [0, 0.02, 0], k.dark);
-      if (k.tier >= 2) for (const y of [0.28, 0.42]) for (const x of [-0.16, 0.16]) L.box(sp, [0.04, 0.04, 0.02], [x, y, 0.175], METAL_HI[2]);
+      for (const s of [shR, shL]) L.ball(s, [0.21, 0.13, 0.21], [0, 0.03, 0], k.dark);
+      if (k.tier >= 2) for (const y of [0.28, 0.42]) for (const x of [-0.13, 0.13]) L.ball(sp, [0.04, 0.04, 0.03], [x, y, 0.16], METAL_HI[2]);
       break;
     }
     case 'chain': {
       const ring = rows(m, k.dark, 14);
       boxTube(L, sp, 0.46, 0.32, torso, m, k.sf, { vsub: 4, lining: k.lining, paint: ring });
-      lathe(L, r.hips, { seg: 8, vsub: 2, rings: [[0.27, -0.26], [0.24, 0.02]], sz: 0.75, color: m, surface: k.sf, backColor: k.lining, paint: ring });
+      skirt(r, L, [[0.28, -0.28], [0.25, 0.02]], { vsub: 2, sz: 0.75, color: m, lining: k.lining, sf: k.sf, paint: ring });
       // Tabard in the cloth colour of the tier
       const tab = trim ?? new THREE.Color(CLOTH[Math.min(4, k.tier)]);
-      L.box(sp, [0.24, 0.5, 0.02], [0, 0.22, 0.18], tab);
-      L.box(r.hips, [0.24, 0.3, 0.02], [0, -0.1, 0.2], tab);
+      L.box(sp, [0.22, 0.5, 0.02], [0, 0.22, 0.17], tab);
+      L.box(r.hips, [0.22, 0.3, 0.02], [0, -0.1, 0.19], tab);
       sleeve([[0.09, -0.2], [0.095, 0.04]], m, (_u, v) => (Math.floor(v * 8) % 2 ? k.dark : null));
-      for (const s of [shR, shL]) L.box(s, [0.21, 0.1, 0.22], [0, 0.02, 0], k.hi);
+      for (const s of [shR, shL]) L.ball(s, [0.22, 0.14, 0.22], [0, 0.03, 0], k.hi);
       break;
     }
     case 'plate': {
       boxTube(L, sp, 0.48, 0.34, torso, k.hi, k.sf, { vsub: 4, lining: k.lining, paint: (_u, v) => (v < 0.12 ? m : v > 0.3 && v < 0.36 ? (trim ?? m) : null) });
-      L.box(sp, [0.3, 0.2, 0.02], [0, 0.4, 0.19], m);
-      L.box(r.hips, [0.47, 0.1, 0.32], [0, 0.04, 0], k.dark);
-      for (const t of r.thighs) L.box(t, [0.21, 0.18, 0.23], [0, -0.08, 0.01], m);
+      L.ball(sp, [0.32, 0.24, 0.06], [0, 0.4, 0.165], m);
+      band(L, r.hips, 0.48, 0.34, 0.04, 0.1, k.dark);
+      for (const t of r.thighs) L.ball(t, [0.22, 0.22, 0.24], [0, -0.08, 0.01], m);
       sleeve([[0.09, -0.2], [0.095, 0.04]], m);
       for (const [i, s] of [shR, shL].entries()) {
         const sx = i === 0 ? -1 : 1;
         lathe(L, s, { seg: 8, vsub: 2, rings: [[0.16, -0.08], [0.15, 0.04], [0.08, 0.1]], pos: [sx * 0.03, 0, 0], color: k.hi, surface: k.sf, backColor: k.lining });
-        if (trim) L.box(s, [0.27, 0.03, 0.29], [sx * 0.03, -0.04, 0], trim);
+        if (trim) lathe(L, s, { seg: 10, rings: [[0.165, -0.09], [0.165, -0.06]], pos: [sx * 0.03, 0, 0], color: trim });
       }
       break;
     }
   }
-  if (k.rarity >= 1) L.glowBox(sp, [0.06, 0.06, 0.03], [0, 0.46, 0.2], k.glow);
+  if (k.rarity >= 1) L.ball(sp, [0.06, 0.06, 0.04], [0, 0.46, 0.175], k.glow, undefined, true);
 }
 
 function cloak(r: Rig, L: Layer, it: Item, k: Look): void {
@@ -562,40 +588,40 @@ function gloves(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): vo
     const hand = r.hands[i];
     const fore = r.elbows[i];
     if (!it || !k) {
-      L.box(hand, [0.11, 0.12, 0.11], [0, -0.05, 0], SKIN);
-      L.box(hand, [0.04, 0.06, 0.04], [i ? -0.05 : 0.05, -0.04, 0.05], SKIN);
+      L.ball(hand, [0.105, 0.13, 0.1], [0, -0.055, 0.005], SKIN);
+      L.ball(hand, [0.04, 0.065, 0.04], [i ? -0.045 : 0.045, -0.04, 0.045], SKIN);
       continue;
     }
     switch (it.base) {
       case 'gauntlets':
-        boxTube(L, hand, 0.14, 0.14, [[1, -0.12], [1, 0.02]], k.main, k.sf, { sub: 2, vsub: 2 });
-        L.box(hand, [0.15, 0.04, 0.05], [0, -0.04, 0.065], k.hi);
+        boxTube(L, hand, 0.14, 0.13, [[0.45, -0.135], [0.95, -0.1], [1, -0.02], [0.9, 0.02]], k.main, k.sf, { seg: 10 });
+        L.ball(hand, [0.15, 0.05, 0.06], [0, -0.045, 0.055], k.hi);
         tube(L, fore, [[0.1, -0.28], [0.085, -0.12]], k.hi, k.sf, { lining: k.lining });
-        if (k.trim) L.box(fore, [0.19, 0.03, 0.2], [0, -0.14, 0], k.trim);
+        if (k.trim) band(L, fore, 0.2, 0.2, -0.14, 0.03, k.trim);
         break;
       case 'wraps':
-        boxTube(L, hand, 0.125, 0.125, [[1, -0.11], [1, 0.02]], k.main, k.sf, { sub: 2, vsub: 3, paint: rows(k.main, k.dark, 6) });
+        boxTube(L, hand, 0.125, 0.12, [[0.45, -0.125], [0.95, -0.09], [1, -0.02], [0.9, 0.02]], k.main, k.sf, { seg: 10, vsub: 2, paint: rows(k.main, k.dark, 6) });
         tube(L, fore, [[0.072, -0.28], [0.068, -0.1]], k.main, k.sf, { paint: rows(k.main, k.dark, 5) });
         break;
       default:
-        boxTube(L, hand, 0.13, 0.13, [[1, -0.115], [1, 0.02]], k.main, k.sf, { sub: 2, vsub: 2 });
+        boxTube(L, hand, 0.13, 0.125, [[0.45, -0.13], [0.95, -0.095], [1, -0.02], [0.9, 0.02]], k.main, k.sf, { seg: 10 });
         tube(L, fore, [[0.09, -0.28], [0.075, -0.16]], k.dark, k.sf, { lining: k.lining });
-        if (k.trim) L.box(fore, [0.16, 0.025, 0.17], [0, -0.17, 0], k.trim);
+        if (k.trim) band(L, fore, 0.165, 0.165, -0.17, 0.025, k.trim);
     }
-    L.box(hand, [0.045, 0.06, 0.045], [i ? -0.055 : 0.055, -0.04, 0.05], k.main);
+    L.ball(hand, [0.045, 0.07, 0.045], [i ? -0.05 : 0.05, -0.04, 0.045], k.main);
   }
 }
 
 function legs(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): void {
   if (!it || !k) {
     // Short linen braies, bare shins
-    boxTube(L, r.hips, 0.4, 0.26, [[1, -0.14], [1, 0.04]], LINEN, undefined);
+    boxTube(L, r.hips, 0.4, 0.27, [[0.95, -0.14], [1, -0.04], [1, 0.04]], LINEN, undefined);
     for (const t of r.thighs) tube(L, t, [[0.1, -0.26], [0.105, 0.02]], LINEN, undefined);
     return;
   }
   const m = k.main;
   const paint = it.base === 'chainlegs' ? rows(m, k.dark, 10) : undefined;
-  boxTube(L, r.hips, 0.42, 0.28, [[1, -0.16], [1, 0.05]], m, k.sf, { paint });
+  boxTube(L, r.hips, 0.42, 0.29, [[0.95, -0.16], [1, -0.05], [1, 0.05]], m, k.sf, { paint });
   for (let i = 0; i < 2; i++) {
     const t = r.thighs[i];
     const s = r.shins[i];
@@ -603,21 +629,21 @@ function legs(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): void
     tube(L, s, [[it.base === 'trousers' ? 0.1 : 0.092, -0.38], [0.095, -0.2], [0.1, 0.02]], m, k.sf, { vsub: 3, lining: k.lining, paint });
     switch (it.base) {
       case 'leggings':
-        L.box(s, [0.16, 0.1, 0.05], [0, -0.02, 0.09], k.dark); // knee patch
+        L.ball(s, [0.15, 0.12, 0.06], [0, -0.02, 0.085], k.dark); // knee patch
         L.box(t, [0.03, 0.36, 0.02], [0.08 * (i ? 1 : -1), -0.22, 0.09], k.dark); // seam
         break;
       case 'chainlegs':
-        L.add(s, 'ico', [0.13, 0.12, 0.12], [0, 0, 0.07], k.hi);
+        L.ball(s, [0.13, 0.12, 0.12], [0, 0, 0.06], k.hi);
         break;
       case 'platelegs':
         L.box(t, [0.2, 0.34, 0.06], [0, -0.22, 0.1], k.hi);
-        L.add(s, 'ico', [0.15, 0.14, 0.14], [0, 0, 0.08], k.hi);
+        L.ball(s, [0.15, 0.14, 0.14], [0, 0, 0.07], k.hi);
         L.box(s, [0.17, 0.3, 0.06], [0, -0.2, 0.08], k.hi);
         if (k.trim) L.box(t, [0.21, 0.03, 0.07], [0, -0.06, 0.1], k.trim);
         break;
     }
   }
-  if (k.trim && it.base !== 'platelegs') for (const s of r.shins) L.box(s, [0.2, 0.03, 0.2], [0, -0.37, 0], k.trim);
+  if (k.trim && it.base !== 'platelegs') for (const s of r.shins) band(L, s, 0.2, 0.2, -0.37, 0.03, k.trim);
 }
 
 function feet(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): void {
@@ -625,27 +651,29 @@ function feet(r: Rig, L: Layer, it: Item | undefined, k: Look | undefined): void
     const foot = r.feet[i];
     const shin = r.shins[i];
     if (!it || !k) {
-      L.box(foot, [0.13, 0.08, 0.24], [0, -0.04, 0.05], SKIN);
+      L.ball(foot, [0.12, 0.085, 0.25], [0, -0.04, 0.05], SKIN);
       continue;
     }
     switch (it.base) {
       case 'sandals':
-        L.box(foot, [0.13, 0.08, 0.24], [0, -0.03, 0.05], SKIN);
-        L.box(foot, [0.16, 0.035, 0.28], [0, -0.075, 0.05], k.dark);
+        L.ball(foot, [0.12, 0.08, 0.25], [0, -0.035, 0.05], SKIN);
+        L.ball(foot, [0.15, 0.035, 0.29], [0, -0.075, 0.05], k.dark);
         for (const z of [0.0, 0.1]) L.box(foot, [0.15, 0.03, 0.04], [0, -0.01, z], k.main);
         tube(L, shin, [[0.08, -0.42], [0.08, -0.36]], k.main, undefined, { vsub: 1 });
         break;
       case 'greaves':
-        boxTube(L, foot, 0.17, 0.3, [[1, -0.085], [1, 0.03]], k.main, k.sf, { pos: [0, 0, 0.05] });
+        boxTube(L, foot, 0.17, 0.3, [[0.85, -0.085], [1, -0.06], [1, 0.0], [0.8, 0.035]], k.main, k.sf, { pos: [0, 0, 0.05] });
+        L.ball(foot, [0.15, 0.06, 0.26], [0, 0.01, 0.06], k.main); // closed top
         tube(L, shin, [[0.105, -0.43], [0.1, -0.25], [0.11, -0.12]], k.hi, k.sf, { lining: k.lining });
-        L.box(foot, [0.16, 0.05, 0.12], [0, 0.035, 0.14], k.hi);
-        if (k.trim) L.box(shin, [0.23, 0.03, 0.23], [0, -0.13, 0], k.trim);
+        L.ball(foot, [0.15, 0.07, 0.14], [0, 0.03, 0.14], k.hi);
+        if (k.trim) band(L, shin, 0.23, 0.23, -0.13, 0.03, k.trim);
         break;
       default:
-        boxTube(L, foot, 0.16, 0.29, [[1, -0.085], [1, 0.03]], k.main, k.sf, { pos: [0, 0, 0.05] });
+        boxTube(L, foot, 0.16, 0.29, [[0.85, -0.085], [1, -0.06], [1, 0.0], [0.8, 0.035]], k.main, k.sf, { pos: [0, 0, 0.05] });
+        L.ball(foot, [0.14, 0.06, 0.25], [0, 0.01, 0.06], k.main); // closed top
         tube(L, shin, [[0.1, -0.43], [0.1, -0.24]], k.main, k.sf, { lining: k.lining });
-        L.box(shin, [0.22, 0.05, 0.22], [0, -0.23, 0], k.dark);
-        if (k.trim) L.box(shin, [0.22, 0.025, 0.22], [0, -0.3, 0], k.trim);
+        band(L, shin, 0.22, 0.22, -0.23, 0.05, k.dark);
+        if (k.trim) band(L, shin, 0.22, 0.22, -0.3, 0.025, k.trim);
     }
   }
 }

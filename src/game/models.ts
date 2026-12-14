@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { SLOTS, isTwoHanded, makeItem, type Item, type ModId, type Slot } from '../sim/items';
 import { SKIN, dress, weaponStyle } from './gear';
+import { lathe } from './cloth';
 import { Layer, newRig, pivot, type AttackStyle, type Kind, type Rig } from './parts';
 
 export type { Rig, Kind } from './parts';
@@ -30,6 +31,8 @@ function humanoidBones(r: Rig, p: Humanoid): void {
     r.shins.push(shin);
     r.feet.push(foot);
   }
+  // Skirt halves (robes, hauberks) pivot at the hip joints' height and follow the thighs
+  r.skirts = [pivot(r.hips, 0, -0.04, 0), pivot(r.hips, 0, -0.04, 0)];
   r.spine = pivot(r.hips, 0, 0.08, 0);
   r.head = pivot(r.spine, 0, p.headY, 0);
   for (const s of [-1, 1]) {
@@ -52,29 +55,33 @@ export function buildHero(eq: Partial<Record<Slot, Item>>): Rig {
   const L = new Layer(r, 'body');
   // Underlayer: what shows when a slot is empty or through holes in the gear
   const under = '#4a3c2e';
-  L.box(r.hips, [0.38, 0.18, 0.24], [0, -0.04, 0], under);
-  L.box(r.spine!, [0.4, 0.56, 0.25], [0, 0.28, 0], under);
+  const sp = r.spine!;
+  L.ball(r.hips, [0.36, 0.24, 0.25], [0, -0.03, 0], under);
+  L.ball(sp, [0.38, 0.6, 0.25], [0, 0.29, 0], under);
   for (let i = 0; i < 2; i++) {
-    L.box(r.thighs[i], [0.16, 0.42, 0.18], [0, -0.21, 0], SKIN);
-    L.box(r.shins[i], [0.14, 0.42, 0.16], [0, -0.2, 0], SKIN);
-    L.box(r.shoulders[i], [0.12, 0.3, 0.13], [0, -0.15, 0], SKIN);
-    L.box(r.elbows[i], [0.11, 0.28, 0.12], [0, -0.14, 0], SKIN);
+    L.limb(r.thighs[i], 0.085, 0.068, 0.38, [0, -0.02, 0], SKIN);
+    L.limb(r.shins[i], 0.066, 0.05, 0.38, [0, -0.02, 0], SKIN);
+    L.ball(r.shoulders[i], [0.15, 0.15, 0.15], [0, -0.01, 0], SKIN);
+    L.limb(r.shoulders[i], 0.064, 0.054, 0.27, [0, -0.02, 0], SKIN);
+    L.limb(r.elbows[i], 0.054, 0.044, 0.25, [0, -0.01, 0], SKIN);
   }
-  // Neck (where the chain sits) and a readable face
+  // Neck (where the chain sits) and a round head with a simple, readable face
   const h = r.head!;
-  L.box(r.spine!, [0.13, 0.12, 0.13], [0, 0.57, 0.01], '#b88a62');
-  L.box(h, [0.27, 0.28, 0.27], [0, 0.16, 0.02], '#d6a67c');
-  L.box(h, [0.045, 0.04, 0.02], [0.062, 0.175, 0.16], '#1a120c');
-  L.box(h, [0.045, 0.04, 0.02], [-0.062, 0.175, 0.16], '#1a120c');
-  L.box(h, [0.04, 0.05, 0.04], [0, 0.13, 0.17], '#c08c62');
-  L.box(h, [0.2, 0.06, 0.04], [0, 0.055, 0.155], '#6a4628'); // short beard
-  for (const s of [-1, 1]) L.box(h, [0.03, 0.07, 0.05], [s * 0.145, 0.14, 0.0], '#b5845c'); // ears
-  // Hair (hats cover the top)
-  L.box(h, [0.29, 0.06, 0.29], [0, 0.3, 0.0], '#3b2616');
-  L.box(h, [0.29, 0.2, 0.06], [0, 0.2, -0.13], '#3b2616');
-  for (const s of [-1, 1]) L.box(h, [0.04, 0.12, 0.14], [s * 0.14, 0.23, -0.05], '#3b2616');
+  L.limb(sp, 0.062, 0.066, 0.12, [0, 0.67, 0.01], '#b88a62');
+  const skin = '#d6a67c';
+  L.ball(h, [0.27, 0.29, 0.27], [0, 0.165, 0.01], skin);
+  L.ball(h, [0.21, 0.14, 0.2], [0, 0.075, 0.045], skin); // jaw + cheeks
+  L.ball(h, [0.045, 0.05, 0.03], [0.058, 0.175, 0.128], '#1a120c');
+  L.ball(h, [0.045, 0.05, 0.03], [-0.058, 0.175, 0.128], '#1a120c');
+  L.ball(h, [0.045, 0.06, 0.05], [0, 0.135, 0.15], '#c08c62'); // nose
+  L.ball(h, [0.19, 0.11, 0.09], [0, 0.055, 0.115], '#6a4628'); // short beard
+  L.ball(h, [0.12, 0.035, 0.04], [0, 0.1, 0.14], '#6a4628'); // moustache
+  for (const s of [-1, 1]) L.ball(h, [0.04, 0.075, 0.05], [s * 0.135, 0.14, 0.0], '#b5845c'); // ears
+  // Hair: a cap over the top and back of the skull (hats cover the top)
+  L.ball(h, [0.295, 0.23, 0.29], [0, 0.215, -0.028], '#3b2616');
+  L.ball(h, [0.25, 0.18, 0.12], [0, 0.15, -0.095], '#3b2616');
   // Cloak bone hangs from the shoulders; aura ring on the ground
-  r.cloak = pivot(r.spine!, 0, 0.55, -0.2);
+  r.cloak = pivot(sp, 0, 0.55, -0.2);
   r.aura = pivot(r.root, 0, 0, 0);
   // Lantern on the left hip
   L.box(r.hips, [0.04, 0.08, 0.04], [0.26, 0.0, 0.08], '#2a2018');
@@ -119,27 +126,40 @@ function skeleton(champion: boolean, seed: number): Rig {
   const L = new Layer(r, 'body');
   const bone = '#d9d3bf';
   const dark = '#a49c86';
-  L.box(r.hips, [0.3, 0.1, 0.16], [0, -0.02, 0], bone);
+  const hole = '#1c1612';
+  L.ball(r.hips, [0.3, 0.13, 0.17], [0, -0.02, 0], bone);
   for (let i = 0; i < 2; i++) {
-    L.box(r.thighs[i], [0.07, 0.4, 0.07], [0, -0.2, 0], bone);
-    L.box(r.thighs[i], [0.1, 0.07, 0.1], [0, -0.4, 0], dark);
-    L.box(r.shins[i], [0.06, 0.42, 0.06], [0, -0.21, 0], bone);
-    L.box(r.feet[i], [0.1, 0.05, 0.2], [0, -0.02, 0.05], bone);
-    L.box(r.shoulders[i], [0.06, 0.3, 0.06], [0, -0.15, 0], bone);
-    L.box(r.elbows[i], [0.05, 0.28, 0.05], [0, -0.14, 0], bone);
-    L.box(r.hands[i], [0.08, 0.1, 0.06], [0, -0.04, 0], bone);
+    L.limb(r.thighs[i], 0.036, 0.03, 0.37, [0, -0.01, 0], bone, undefined, { seg: 6 });
+    L.ball(r.shins[i], [0.085, 0.08, 0.085], [0, 0, 0], dark);
+    L.limb(r.shins[i], 0.03, 0.026, 0.38, [0, -0.02, 0], bone, undefined, { seg: 6 });
+    L.ball(r.feet[i], [0.09, 0.05, 0.19], [0, -0.025, 0.05], bone);
+    L.ball(r.shoulders[i], [0.09, 0.09, 0.09], [0, 0, 0], dark);
+    L.limb(r.shoulders[i], 0.03, 0.026, 0.28, [0, -0.01, 0], bone, undefined, { seg: 6 });
+    L.limb(r.elbows[i], 0.026, 0.022, 0.26, [0, -0.01, 0], bone, undefined, { seg: 6 });
+    L.ball(r.hands[i], [0.08, 0.1, 0.06], [0, -0.04, 0], bone);
   }
   const sp = r.spine!;
-  L.box(sp, [0.07, 0.5, 0.07], [0, 0.22, -0.06], bone);
-  for (let i = 0; i < 4; i++) L.box(sp, [0.38 - i * 0.04, 0.045, 0.24 - i * 0.02], [0, 0.46 - i * 0.09, 0.0], i % 2 ? dark : bone);
-  L.box(sp, [0.42, 0.06, 0.12], [0, 0.5, -0.02], bone);
+  // Spine of round vertebrae, a curved rib cage, collar bones
+  for (let i = 0; i < 6; i++) L.ball(sp, [0.065, 0.06, 0.065], [0, 0.03 + i * 0.085, -0.07], i % 2 ? dark : bone);
+  for (let i = 0; i < 4; i++) {
+    const y = 0.43 - i * 0.085;
+    lathe(L, sp, { seg: 12, uRange: [0.62, 1.38], rings: [[1, y], [1, y + 0.04]], sx: 0.18 - i * 0.012, sz: 0.13 - i * 0.01, pos: [0, 0, -0.02], color: new THREE.Color(i % 2 ? dark : bone), backColor: new THREE.Color(dark) });
+  }
+  L.ball(sp, [0.1, 0.16, 0.05], [0, 0.36, 0.1], bone); // sternum
+  L.limb(sp, 0.026, 0.026, 0.42, [-0.21, 0.5, -0.01], bone, [0, 0, Math.PI / 2], { seg: 6 });
   const h = r.head!;
-  L.box(h, [0.26, 0.24, 0.27], [0, 0.15, 0.01], bone);
-  L.box(h, [0.2, 0.05, 0.02], [0, 0.05, 0.14], dark);
-  L.glowBox(h, [0.065, 0.055, 0.02], [0.065, 0.16, 0.145], '#ff3322');
-  L.glowBox(h, [0.065, 0.055, 0.02], [-0.065, 0.16, 0.145], '#ff3322');
-  r.jaw = pivot(h, 0, 0.04, 0.04);
-  L.box(r.jaw, [0.2, 0.06, 0.16], [0, -0.03, 0.04], bone);
+  // Round skull, cheek bones, dark sockets with glowing eyes
+  L.ball(h, [0.25, 0.25, 0.27], [0, 0.175, -0.005], bone);
+  L.ball(h, [0.19, 0.11, 0.17], [0, 0.085, 0.045], bone);
+  for (const sx of [-1, 1]) {
+    L.ball(h, [0.075, 0.07, 0.04], [sx * 0.056, 0.15, 0.11], hole);
+    L.ball(h, [0.035, 0.035, 0.02], [sx * 0.056, 0.15, 0.128], '#ff3322', undefined, true);
+  }
+  L.ball(h, [0.03, 0.04, 0.02], [0, 0.1, 0.13], hole); // nose hole
+  L.box(h, [0.13, 0.03, 0.02], [0, 0.05, 0.12], '#efe8d4'); // upper teeth
+  r.jaw = pivot(h, 0, 0.05, 0.04);
+  L.ball(r.jaw, [0.17, 0.05, 0.14], [0, -0.03, 0.035], bone);
+  L.box(r.jaw, [0.12, 0.025, 0.02], [0, -0.005, 0.095], '#efe8d4');
   L.commit();
   // Rusty gear; champions are better armed
   const g = monsterGear;
@@ -161,28 +181,32 @@ function ghoul(): Rig {
   const L = new Layer(r, 'body');
   const skin = '#5c7a4a';
   const dark = '#3d5231';
-  L.box(r.hips, [0.42, 0.2, 0.3], [0, 0, 0], '#3a3326');
+  const claw = '#cfc8a8';
+  L.ball(r.hips, [0.42, 0.26, 0.32], [0, 0, 0], '#3a3326');
   for (let i = 0; i < 2; i++) {
-    L.box(r.thighs[i], [0.18, 0.34, 0.2], [0, -0.16, 0], dark);
-    L.box(r.shins[i], [0.15, 0.32, 0.16], [0, -0.16, 0], skin);
-    L.box(r.feet[i], [0.18, 0.08, 0.28], [0, -0.02, 0.06], dark);
-    L.box(r.shoulders[i], [0.14, 0.42, 0.15], [0, -0.2, 0], skin);
-    L.box(r.elbows[i], [0.12, 0.42, 0.13], [0, -0.2, 0], '#526e42');
-    for (const cx of [-0.04, 0.04]) L.box(r.hands[i], [0.035, 0.16, 0.04], [cx, -0.08, 0.05], '#cfc8a8', [0.4, 0, 0]);
-    L.box(r.hands[i], [0.14, 0.1, 0.14], [0, -0.02, 0], skin);
+    L.limb(r.thighs[i], 0.1, 0.075, 0.28, [0, -0.01, 0], dark);
+    L.limb(r.shins[i], 0.075, 0.058, 0.28, [0, -0.01, 0], skin);
+    L.ball(r.feet[i], [0.17, 0.08, 0.27], [0, -0.03, 0.06], dark);
+    L.ball(r.shoulders[i], [0.19, 0.19, 0.19], [0, -0.01, 0], skin);
+    L.limb(r.shoulders[i], 0.08, 0.065, 0.4, [0, -0.02, 0], skin);
+    L.limb(r.elbows[i], 0.065, 0.05, 0.38, [0, -0.01, 0], '#526e42');
+    L.ball(r.hands[i], [0.14, 0.11, 0.14], [0, -0.03, 0], skin);
+    for (const cx of [-0.045, 0, 0.045]) L.add(r.hands[i], 'cone', [0.035, 0.13, 0.035], [cx, -0.11, 0.04], claw, [Math.PI - 0.4, 0, 0]);
   }
   const sp = r.spine!;
-  L.box(sp, [0.6, 0.62, 0.42], [0, 0.3, 0], skin);
-  L.box(sp, [0.22, 0.12, 0.36], [0, 0.62, -0.08], dark);
-  for (let i = 0; i < 3; i++) L.box(sp, [0.08, 0.08, 0.08], [0, 0.2 + i * 0.16, -0.22], '#cfc8a8');
+  L.ball(sp, [0.58, 0.66, 0.44], [0, 0.32, 0], skin);
+  L.ball(sp, [0.4, 0.3, 0.34], [0, 0.56, -0.08], dark); // hunched back
+  L.ball(sp, [0.36, 0.2, 0.12], [0, 0.18, 0.17], '#6a8a56'); // belly
+  for (let i = 0; i < 4; i++) L.ball(sp, [0.07, 0.07, 0.07], [0, 0.16 + i * 0.14, -0.22 - Math.sin(i * 0.9) * 0.03], claw);
   const h = r.head!;
   r.head!.rotation.x = -0.5;
-  L.box(h, [0.3, 0.27, 0.32], [0, 0.12, 0.12], skin);
-  L.glowBox(h, [0.055, 0.05, 0.02], [0.075, 0.16, 0.285], '#ffd23a');
-  L.glowBox(h, [0.055, 0.05, 0.02], [-0.075, 0.16, 0.285], '#ffd23a');
+  L.ball(h, [0.3, 0.27, 0.33], [0, 0.12, 0.1], skin);
+  L.ball(h, [0.27, 0.07, 0.12], [0, 0.2, 0.21], dark); // brow ridge
+  for (const sx of [-1, 1]) L.ball(h, [0.05, 0.045, 0.03], [sx * 0.07, 0.16, 0.255], '#ffd23a', undefined, true);
+  for (const sx of [-1, 1]) L.ball(h, [0.05, 0.1, 0.04], [sx * 0.15, 0.18, 0.04], dark, [0, 0, sx * 0.6]); // ragged ears
   r.jaw = pivot(h, 0, 0.02, 0.12);
-  L.box(r.jaw, [0.26, 0.08, 0.26], [0, -0.03, 0.06], dark);
-  L.box(r.jaw, [0.2, 0.04, 0.02], [0, 0.02, 0.19], '#e8e0c0');
+  L.ball(r.jaw, [0.25, 0.09, 0.25], [0, -0.03, 0.06], dark);
+  for (const tx of [-0.07, -0.025, 0.025, 0.07]) L.add(r.jaw, 'cone4', [0.025, 0.05, 0.02], [tx, 0.025, 0.17], '#e8e0c0');
   L.commit();
   return r;
 }
@@ -192,30 +216,33 @@ function rat(): Rig {
   r.hips.position.y = 0.24;
   const L = new Layer(r, 'body');
   const fur = '#6f6052';
-  L.box(r.hips, [0.34, 0.26, 0.36], [0, 0, -0.08], fur);
+  const fur2 = '#7d6c5c';
+  const fwd: [number, number, number] = [-Math.PI / 2, 0, 0];
+  const back: [number, number, number] = [Math.PI / 2, 0, 0];
+  L.ball(r.hips, [0.34, 0.28, 0.42], [0, 0, -0.08], fur);
   r.spine = pivot(r.hips, 0, 0.02, 0.1);
-  L.box(r.spine, [0.3, 0.24, 0.3], [0, 0, 0.08], '#7d6c5c');
+  L.ball(r.spine, [0.3, 0.25, 0.32], [0, 0, 0.07], fur2);
   r.head = pivot(r.spine, 0, 0.04, 0.26);
-  L.box(r.head, [0.22, 0.18, 0.22], [0, 0, 0.06], '#7d6c5c');
-  L.box(r.head, [0.12, 0.1, 0.14], [0, -0.03, 0.2], '#8c7a6a');
-  L.box(r.head, [0.05, 0.04, 0.03], [0, -0.01, 0.28], '#d09a9a');
-  L.box(r.head, [0.09, 0.1, 0.03], [0.08, 0.13, 0.0], '#a8857a');
-  L.box(r.head, [0.09, 0.1, 0.03], [-0.08, 0.13, 0.0], '#a8857a');
-  L.glowBox(r.head, [0.05, 0.05, 0.03], [0.07, 0.04, 0.15], '#ff3322');
-  L.glowBox(r.head, [0.05, 0.05, 0.03], [-0.07, 0.04, 0.15], '#ff3322');
-  L.box(r.head, [0.03, 0.05, 0.02], [0.03, -0.09, 0.25], '#efe6d0');
-  L.box(r.head, [0.03, 0.05, 0.02], [-0.03, -0.09, 0.25], '#efe6d0');
+  L.ball(r.head, [0.21, 0.18, 0.22], [0, 0, 0.04], fur2);
+  L.limb(r.head, 0.075, 0.03, 0.13, [0, -0.025, 0.11], '#8c7a6a', fwd); // snout
+  L.ball(r.head, [0.05, 0.04, 0.04], [0, -0.01, 0.27], '#d09a9a');
+  for (const sx of [-1, 1]) {
+    L.ball(r.head, [0.1, 0.11, 0.03], [sx * 0.08, 0.12, -0.01], '#a8857a', [0, sx * 0.3, 0]);
+    L.ball(r.head, [0.045, 0.045, 0.03], [sx * 0.065, 0.04, 0.13], '#ff3322', undefined, true);
+    L.box(r.head, [0.025, 0.05, 0.02], [sx * 0.022, -0.085, 0.22], '#efe6d0');
+  }
   for (const [x, z, parent] of [[-0.13, 0.12, r.spine], [0.13, 0.12, r.spine], [-0.13, -0.14, r.hips], [0.13, -0.14, r.hips]] as const) {
     const leg = pivot(parent, x, -0.08, z);
-    L.box(leg, [0.07, 0.16, 0.08], [0, -0.07, 0], '#4f443a');
-    L.box(leg, [0.08, 0.03, 0.1], [0, -0.15, 0.02], '#c8a090');
+    L.limb(leg, 0.042, 0.026, 0.13, [0, 0, 0], '#4f443a', undefined, { seg: 6 });
+    L.ball(leg, [0.075, 0.035, 0.1], [0, -0.15, 0.02], '#c8a090');
     r.thighs.push(leg);
   }
   r.tail = [];
   let parent: THREE.Object3D = r.hips;
   for (let i = 0; i < 4; i++) {
     const seg = pivot(parent, 0, i === 0 ? 0.02 : 0, i === 0 ? -0.26 : -0.17);
-    L.box(seg, [0.045 - i * 0.006, 0.045 - i * 0.006, 0.18], [0, 0, -0.09], '#b08a7e');
+    const rad = 0.028 - i * 0.005;
+    L.limb(seg, rad, rad * 0.8, 0.17, [0, 0, 0], '#b08a7e', back, { seg: 6 });
     r.tail.push(seg);
     parent = seg;
   }
@@ -229,27 +256,30 @@ function wolf(): Rig {
   const L = new Layer(r, 'body');
   const fur = '#4a4f5a';
   const dark = '#30333b';
-  L.box(r.hips, [0.34, 0.32, 0.46], [0, 0, -0.12], fur);
+  const light = '#5a606c';
+  const fwd: [number, number, number] = [-Math.PI / 2, 0, 0];
+  L.ball(r.hips, [0.32, 0.32, 0.5], [0, 0, -0.12], fur);
   r.spine = pivot(r.hips, 0, 0.03, 0.1);
-  L.box(r.spine, [0.4, 0.4, 0.42], [0, 0.02, 0.12], fur);
-  L.box(r.spine, [0.3, 0.12, 0.5], [0, 0.23, 0.0], dark);
+  L.ball(r.spine, [0.4, 0.42, 0.46], [0, 0.02, 0.12], fur);
+  L.ball(r.spine, [0.3, 0.2, 0.52], [0, 0.17, 0.02], dark); // mane along the back
+  L.ball(r.spine, [0.26, 0.22, 0.2], [0, -0.06, 0.26], light); // chest ruff
   r.head = pivot(r.spine, 0, 0.16, 0.36);
-  L.box(r.head, [0.26, 0.24, 0.24], [0, 0.02, 0.06], fur);
-  L.box(r.head, [0.14, 0.12, 0.2], [0, -0.03, 0.26], '#5a606c');
-  L.box(r.head, [0.06, 0.05, 0.04], [0, 0.0, 0.37], '#111');
-  L.add(r.head, 'cone4', [0.08, 0.14, 0.06], [0.08, 0.2, 0.0], dark);
-  L.add(r.head, 'cone4', [0.08, 0.14, 0.06], [-0.08, 0.2, 0.0], dark);
-  L.glowBox(r.head, [0.05, 0.04, 0.02], [0.07, 0.07, 0.18], '#9ad8ff');
-  L.glowBox(r.head, [0.05, 0.04, 0.02], [-0.07, 0.07, 0.18], '#9ad8ff');
-  r.jaw = pivot(r.head, 0, -0.08, 0.16);
-  L.box(r.jaw, [0.12, 0.05, 0.18], [0, -0.02, 0.08], '#3a3e48');
-  L.box(r.jaw, [0.1, 0.03, 0.02], [0, 0.01, 0.16], '#efe6d0');
+  L.ball(r.head, [0.26, 0.23, 0.25], [0, 0.02, 0.04], fur);
+  L.limb(r.head, 0.08, 0.045, 0.2, [0, -0.02, 0.12], light, fwd); // muzzle
+  L.ball(r.head, [0.06, 0.05, 0.05], [0, 0.0, 0.36], '#111');
+  L.add(r.head, 'cone', [0.09, 0.15, 0.07], [0.08, 0.19, -0.01], dark, [-0.15, 0, -0.2]);
+  L.add(r.head, 'cone', [0.09, 0.15, 0.07], [-0.08, 0.19, -0.01], dark, [-0.15, 0, 0.2]);
+  L.ball(r.head, [0.045, 0.035, 0.02], [0.07, 0.07, 0.16], '#9ad8ff', undefined, true);
+  L.ball(r.head, [0.045, 0.035, 0.02], [-0.07, 0.07, 0.16], '#9ad8ff', undefined, true);
+  r.jaw = pivot(r.head, 0, -0.07, 0.14);
+  L.limb(r.jaw, 0.05, 0.03, 0.17, [0, -0.015, 0.0], '#3a3e48', fwd, { seg: 6 });
+  L.box(r.jaw, [0.08, 0.03, 0.02], [0, 0.015, 0.15], '#efe6d0');
   for (const [x, z, parent] of [[-0.13, 0.18, r.spine], [0.13, 0.18, r.spine], [-0.12, -0.24, r.hips], [0.12, -0.24, r.hips]] as const) {
     const leg = pivot(parent, x, -0.08, z);
-    L.box(leg, [0.11, 0.28, 0.13], [0, -0.12, 0], fur);
+    L.limb(leg, 0.07, 0.048, 0.25, [0, 0, 0], fur);
     const low = pivot(leg, 0, -0.26, 0);
-    L.box(low, [0.08, 0.24, 0.09], [0, -0.1, 0], dark);
-    L.box(low, [0.1, 0.05, 0.13], [0, -0.22, 0.03], dark);
+    L.limb(low, 0.045, 0.036, 0.2, [0, 0, 0], dark, undefined, { seg: 6 });
+    L.ball(low, [0.09, 0.05, 0.13], [0, -0.22, 0.03], dark);
     r.thighs.push(leg);
     r.shins.push(low);
   }
@@ -257,7 +287,7 @@ function wolf(): Rig {
   let parent: THREE.Object3D = r.hips;
   for (let i = 0; i < 2; i++) {
     const seg = pivot(parent, 0, i === 0 ? 0.1 : 0, i === 0 ? -0.34 : -0.24);
-    L.box(seg, [0.1 - i * 0.02, 0.1 - i * 0.02, 0.26], [0, 0, -0.12], i ? dark : fur);
+    L.limb(seg, 0.065 - i * 0.012, 0.055 - i * 0.02, 0.24, [0, 0, 0], i ? dark : fur, [Math.PI / 2, 0, 0]);
     r.tail.push(seg);
     parent = seg;
   }
@@ -270,28 +300,32 @@ function bat(): Rig {
   r.hips.position.y = 1.25;
   const L = new Layer(r, 'body');
   const fur = '#4b3c5c';
-  L.box(r.hips, [0.2, 0.26, 0.22], [0, 0, 0], fur);
+  L.ball(r.hips, [0.21, 0.27, 0.22], [0, 0, 0], fur);
   r.head = pivot(r.hips, 0, 0.16, 0.04);
-  L.box(r.head, [0.18, 0.15, 0.16], [0, 0.03, 0.02], fur);
-  L.add(r.head, 'cone4', [0.07, 0.14, 0.05], [0.06, 0.16, 0.0], fur);
-  L.add(r.head, 'cone4', [0.07, 0.14, 0.05], [-0.06, 0.16, 0.0], fur);
-  L.glowBox(r.head, [0.04, 0.04, 0.02], [0.045, 0.05, 0.11], '#ff4433');
-  L.glowBox(r.head, [0.04, 0.04, 0.02], [-0.045, 0.05, 0.11], '#ff4433');
-  L.box(r.head, [0.03, 0.04, 0.02], [0.025, -0.04, 0.1], '#efe6d0');
-  L.box(r.head, [0.03, 0.04, 0.02], [-0.025, -0.04, 0.1], '#efe6d0');
+  L.ball(r.head, [0.18, 0.16, 0.17], [0, 0.03, 0.02], fur);
+  L.add(r.head, 'cone', [0.07, 0.15, 0.05], [0.06, 0.16, 0.0], fur, [0, 0, -0.2]);
+  L.add(r.head, 'cone', [0.07, 0.15, 0.05], [-0.06, 0.16, 0.0], fur, [0, 0, 0.2]);
+  L.ball(r.head, [0.04, 0.04, 0.02], [0.045, 0.05, 0.1], '#ff4433', undefined, true);
+  L.ball(r.head, [0.04, 0.04, 0.02], [-0.045, 0.05, 0.1], '#ff4433', undefined, true);
+  L.add(r.head, 'cone4', [0.025, 0.05, 0.02], [0.025, -0.035, 0.09], '#efe6d0', [Math.PI, 0, 0]);
+  L.add(r.head, 'cone4', [0.025, 0.05, 0.02], [-0.025, -0.035, 0.09], '#efe6d0', [Math.PI, 0, 0]);
   r.wings = [];
   r.wingTips = [];
+  const side: [number, number, number] = [0, 0, Math.PI / 2];
   for (const s of [-1, 1]) {
     const w = pivot(r.hips, s * 0.1, 0.06, 0);
-    L.box(w, [0.32, 0.03, 0.3], [s * 0.16, 0, -0.03], '#362a44');
-    L.box(w, [0.32, 0.04, 0.04], [s * 0.16, 0.01, 0.11], '#2a2036');
+    const sideRot: [number, number, number] = [0, 0, s * side[2]];
+    L.box(w, [0.32, 0.025, 0.28], [s * 0.16, 0, -0.04], '#362a44');
+    L.limb(w, 0.025, 0.02, 0.32, [0, 0.01, 0.1], '#2a2036', sideRot, { seg: 6 });
     const tip = pivot(w, s * 0.32, 0, 0);
-    L.box(tip, [0.3, 0.025, 0.26], [s * 0.15, 0, -0.06], '#3e3050');
-    L.box(tip, [0.3, 0.035, 0.035], [s * 0.15, 0.01, 0.07], '#2a2036');
+    // Scalloped membrane: a few rounded lobes along the trailing edge
+    L.box(tip, [0.3, 0.02, 0.2], [s * 0.15, 0, -0.03], '#3e3050');
+    for (let k = 0; k < 3; k++) L.ball(tip, [0.1, 0.02, 0.1], [s * (0.05 + k * 0.1), 0, -0.13], '#3e3050');
+    L.limb(tip, 0.02, 0.012, 0.3, [0, 0.01, 0.07], '#2a2036', sideRot, { seg: 6 });
     r.wings.push(w);
     r.wingTips.push(tip);
   }
-  for (const s of [-1, 1]) L.box(r.hips, [0.04, 0.1, 0.04], [s * 0.05, -0.17, 0], '#2a2036');
+  for (const s of [-1, 1]) L.limb(r.hips, 0.022, 0.016, 0.1, [s * 0.05, -0.12, 0], '#2a2036', undefined, { seg: 6 });
   L.commit();
   return r;
 }
@@ -466,6 +500,8 @@ function humanoid(r: Rig, p: Pose): void {
     spine.rotation.x += -0.18 * up + 0.2 * fwd;
     head.rotation.x -= 0.25 * up;
   }
+  // Skirt halves follow the thighs (most of the way) so legs don't poke through robes
+  if (r.skirts) for (let i = 0; i < 2; i++) r.skirts[i].rotation.x = r.thighs[i].rotation.x * 0.8;
 }
 
 function quadruped(r: Rig, p: Pose): void {

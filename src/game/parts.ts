@@ -17,8 +17,38 @@ export const SHAPES = {
   cyl6: tpl(new THREE.CylinderGeometry(0.5, 0.5, 1, 6)),
   ico: tpl(new THREE.IcosahedronGeometry(0.5, 0)),
   wedge: tpl(new THREE.CylinderGeometry(0.5, 0.5, 1, 3)),
+  /** Round shapes for organic bodies: unit-diameter sphere (heads, joints, bellies). */
+  sphere: tpl(new THREE.SphereGeometry(0.5, 10, 7)),
+  /** Small round bits (knuckles, eyes, toes). */
+  ball: tpl(new THREE.IcosahedronGeometry(0.5, 1)),
 };
 export type Shape = keyof typeof SHAPES;
+
+const capsules = new Map<string, Float32Array>();
+/**
+ * Tapered capsule template hanging down from the origin: radius r0 at y = 0, r1 at y = -len,
+ * rounded ends (limbs, tails, snouts). Cached per size.
+ */
+export function capsule(r0: number, r1: number, len: number, seg = 8): Float32Array {
+  const key = `${r0.toFixed(3)}|${r1.toFixed(3)}|${len.toFixed(3)}|${seg}`;
+  let t = capsules.get(key);
+  if (!t) {
+    const pts: THREE.Vector2[] = [];
+    const cap = 3;
+    // Bottom end (y = -len) up to the top end (y = 0)
+    for (let i = 0; i <= cap; i++) {
+      const a = (-Math.PI / 2) * (1 - i / cap);
+      pts.push(new THREE.Vector2(Math.max(1e-4, Math.cos(a) * r1), -len + Math.sin(a) * r1));
+    }
+    for (let i = 0; i <= cap; i++) {
+      const a = (Math.PI / 2) * (i / cap);
+      pts.push(new THREE.Vector2(Math.max(1e-4, Math.cos(a) * r0), Math.sin(a) * r0));
+    }
+    t = tpl(new THREE.LatheGeometry(pts, seg));
+    capsules.set(key, t);
+  }
+  return t;
+}
 
 export type Kind = 'hero' | 'rat' | 'bat' | 'skeleton' | 'ghoul' | 'wolf';
 export type AttackStyle = 'slash' | 'smash' | 'stab' | 'claw' | 'bite' | 'swoop';
@@ -44,6 +74,8 @@ export interface Rig {
   wingTips?: THREE.Group[];
   tail?: THREE.Group[];
   cloak?: THREE.Group;
+  /** Skirt halves (robes, hauberks) that swing with the thighs: 0 = right, 1 = left. */
+  skirts?: THREE.Group[];
   /** Ground ring of the aura (rotates on its own). */
   aura?: THREE.Group;
   mat: THREE.MeshStandardMaterial;
@@ -62,6 +94,8 @@ export interface Part {
   m: THREE.Matrix4;
   color: THREE.Color;
   glow: boolean;
+  /** Custom template (capsules) instead of a named shape. */
+  tpl?: Float32Array;
   /** Pre-built triangles (bone-local positions + colours) instead of a shape template. */
   raw?: { pos: number[]; col: number[] };
 }
@@ -90,6 +124,24 @@ export class Layer {
   glowBox(bone: THREE.Object3D, size: [number, number, number], pos: [number, number, number], color: string | THREE.Color): this {
     return this.add(bone, 'box', size, pos, color, undefined, true);
   }
+  /** Ellipsoid of the given diameters (round heads, joints, bellies). */
+  ball(bone: THREE.Object3D, size: [number, number, number], pos: [number, number, number], color: string | THREE.Color, rot?: [number, number, number], glow = false): this {
+    const small = Math.max(...size) < 0.09;
+    return this.add(bone, small ? 'ball' : 'sphere', size, pos, color, rot, glow);
+  }
+  /**
+   * Tapered, round-ended limb from `pos` downwards (local -Y, turned by `rot`): radius r0 at the
+   * joint, r1 at the far end. `sz` squashes the depth (flat forearms, wide thighs).
+   */
+  limb(bone: THREE.Object3D, r0: number, r1: number, len: number, pos: [number, number, number], color: string | THREE.Color, rot?: [number, number, number], o: { sx?: number; sz?: number; seg?: number; glow?: boolean } = {}): this {
+    E.set(rot?.[0] ?? 0, rot?.[1] ?? 0, rot?.[2] ?? 0);
+    Q.setFromEuler(E);
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(...pos), Q, new THREE.Vector3(o.sx ?? 1, 1, o.sz ?? 1));
+    const c = color instanceof THREE.Color ? color.clone() : new THREE.Color(color);
+    this.parts.push({ bone, shape: 'box', m, color: c, glow: o.glow ?? false, tpl: capsule(r0, r1, len, o.seg ?? 8) });
+    if (!o.glow && this.name === 'body' && r0 * r1 * len > 0.0004) this.rig.colors.push('#' + c.getHexString());
+    return this;
+  }
   /** Raw triangles (from the cloth builder). */
   raw(bone: THREE.Object3D, pos: number[], col: number[], glow = false): this {
     if (pos.length) this.parts.push({ bone, shape: 'box', m: new THREE.Matrix4(), color: new THREE.Color(), glow, raw: { pos, col } });
@@ -106,7 +158,7 @@ export class Layer {
       if (p.raw) {
         for (const v of p.raw.pos) g.pos.push(v);
         for (const v of p.raw.col) g.col.push(v);
-      } else g.add(SHAPES[p.shape], p.m, p.color);
+      } else g.add(p.tpl ?? SHAPES[p.shape], p.m, p.color);
     }
     const meshes: THREE.Mesh[] = [];
     for (const [bone, b] of byBone) {

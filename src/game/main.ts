@@ -88,11 +88,14 @@ flames.setColorAt(0, new THREE.Color());
 scene.add(flames);
 
 // Fireflies wrap around the camera target
-const FIREFLIES = 50;
-const ffBase = Array.from({ length: FIREFLIES }, () => [Math.random() * 28, 0.4 + Math.random() * 1.8, Math.random() * 28, Math.random() * 6]);
+// Single art pixels that glow up and fade out slowly (never full-bright squares)
+const FIREFLIES = 26;
+const ffBase = Array.from({ length: FIREFLIES }, () => [Math.random() * 28, 0.4 + Math.random() * 1.6, Math.random() * 28, Math.random() * 6, 0.25 + Math.random() * 0.35]);
 const ffGeo = new THREE.BufferGeometry();
 ffGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(FIREFLIES * 3), 3));
-const fireflies = new THREE.Points(ffGeo, new THREE.PointsMaterial({ color: '#d8f58a', size: 2, sizeAttenuation: false, depthWrite: false }));
+ffGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(FIREFLIES * 3), 3));
+const FF_COLOR = new THREE.Color('#c8e67a');
+const fireflies = new THREE.Points(ffGeo, new THREE.PointsMaterial({ vertexColors: true, size: 1, sizeAttenuation: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }));
 fireflies.layers.set(1);
 fireflies.frustumCulled = false;
 scene.add(fireflies);
@@ -365,7 +368,7 @@ function updateLights(t: number): void {
     } else if (s.kind === 'lantern') {
       put(s, s.x, s.y, s.z, 0.13 + Math.sin(t * 11 + i) * 0.01, '#ffcf8a');
     } else {
-      put(s, s.x + Math.sin(t * 0.7 + i) * 0.4, s.y + Math.sin(t * 1.3 + i) * 0.25, s.z + Math.cos(t * 0.6 + i) * 0.4, 0.14, '#9affd8');
+      put(s, s.x + Math.sin(t * 0.7 + i) * 0.4, s.y + Math.sin(t * 1.3 + i) * 0.25, s.z + Math.cos(t * 0.6 + i) * 0.4, 0.08, '#6ac8a8');
     }
   }
   flames.count = n;
@@ -374,14 +377,20 @@ function updateLights(t: number): void {
 
   // Fireflies
   const fp = ffGeo.attributes.position as THREE.BufferAttribute;
+  const fc = ffGeo.attributes.color as THREE.BufferAttribute;
   const W = 28;
   for (let i = 0; i < FIREFLIES; i++) {
-    const [bx, by, bz, ph] = ffBase[i];
+    const [bx, by, bz, ph, rate] = ffBase[i];
+    // Soft pulse: dark most of the time, a gentle glow now and then
+    const pulse = Math.max(0, Math.sin(t * rate * 2 + ph * 5));
+    const k = 0.12 + 0.6 * pulse * pulse;
+    fc.setXYZ(i, FF_COLOR.r * k, FF_COLOR.g * k, FF_COLOR.b * k);
     const wx = camTarget.x - W / 2 + (((bx - camTarget.x) % W) + W) % W + Math.sin(t * 0.7 + ph) * 0.6;
     const wz = camTarget.z - W / 2 + (((bz - camTarget.z) % W) + W) % W + Math.cos(t * 0.5 + ph) * 0.6;
     fp.setXYZ(i, wx, Math.max(groundHeight(wx, wz), WATER_Y) + by + Math.sin(t * 1.3 + ph) * 0.2, wz);
   }
   fp.needsUpdate = true;
+  fc.needsUpdate = true;
 }
 
 /** Aura: rotating ground ring + rising sparks in the aura colour; frost / flame gear sheds particles. */
@@ -401,19 +410,19 @@ function updateAura(dt: number, t: number, hy: number): void {
     const isFrost = Math.random() * (frost + flame) < frost;
     const ang = Math.random() * Math.PI * 2;
     const y = hy + 0.3 + Math.random() * 1.6;
-    fx.glow.add({ x: view.x + Math.sin(ang) * 0.3, y, z: view.z + Math.cos(ang) * 0.3, vx: Math.sin(ang) * 0.2, vy: isFrost ? -0.35 : 0.8, vz: Math.cos(ang) * 0.2, sx: 0.04, sy: 0.04, sz: 0.04, mode: 2, life: 0.7 + Math.random() * 0.5, color: isFrost ? '#dff6ff' : Math.random() < 0.5 ? '#ff7a2a' : '#ffcf6a' });
+    fx.glow.add({ x: view.x + Math.sin(ang) * 0.3, y, z: view.z + Math.cos(ang) * 0.3, vx: Math.sin(ang) * 0.2, vy: isFrost ? -0.35 : 0.8, vz: Math.cos(ang) * 0.2, sx: 0.03, sy: 0.03, sz: 0.03, mode: 2, life: 0.7 + Math.random() * 0.5, color: isFrost ? '#9fb8c8' : Math.random() < 0.5 ? '#b0521c' : '#b8924a' });
   }
   const a = eq.aura;
   if (!hero.aura || !a) return;
   hero.aura.rotation.y = t * 0.7 - hero.root.rotation.y;
   hero.aura.position.y = 0.02 + Math.sin(t * 2) * 0.01;
-  auraAcc += dt * (10 + a.tier * 3);
-  const c = AURA_COLORS[a.base] ?? '#ffffff';
+  auraAcc += dt * (6 + a.tier * 2);
+  const c = new THREE.Color(AURA_COLORS[a.base] ?? '#ffffff').multiplyScalar(0.65);
   while (auraAcc >= 1) {
     auraAcc--;
     const ang = Math.random() * Math.PI * 2;
     const r = 0.35 + Math.random() * 0.35;
-    fx.glow.add({ x: view.x + Math.sin(ang) * r, y: hy + 0.05, z: view.z + Math.cos(ang) * r, vx: 0, vy: 0.6 + Math.random() * 0.7, vz: 0, sx: 0.05, sy: 0.05, sz: 0.05, mode: 2, life: 0.9 + Math.random() * 0.6, color: c });
+    fx.glow.add({ x: view.x + Math.sin(ang) * r, y: hy + 0.05, z: view.z + Math.cos(ang) * r, vx: 0, vy: 0.6 + Math.random() * 0.7, vz: 0, sx: 0.035, sy: 0.035, sz: 0.035, mode: 2, life: 0.9 + Math.random() * 0.6, color: c });
   }
 }
 
