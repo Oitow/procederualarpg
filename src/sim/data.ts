@@ -100,7 +100,7 @@ export const BALANCE = {
   },
 
   loot: {
-    dropChance: 0.14,
+    dropChance: 0.12,
     championDrops: 1,
   },
 

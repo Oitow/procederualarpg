@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'vitest';
-import { createGame, heroStats, mitigate, simulate, step, type GameEvent } from '../src/sim/sim';
+import { BAG_SIZE, command, createGame, heroStats, mitigate, simulate, step, type GameEvent } from '../src/sim/sim';
 import { BALANCE } from '../src/sim/data';
-import { gearStats, makeItem } from '../src/sim/items';
+import { BASES, SLOTS, SLOT_NAMES, gearStats, makeItem, slotsFor } from '../src/sim/items';
 
 describe('simulation', () => {
   test('is deterministic for a seed', () => {
-    const a = createGame(42);
-    const b = createGame(42);
+    const a = createGame(42, { autoEquip: true });
+    const b = createGame(42, { autoEquip: true });
     simulate(a, 300);
     simulate(b, 300);
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
@@ -57,13 +57,13 @@ describe('simulation', () => {
     let with_ = 0;
     let without = 0;
     for (const seed of [1, 2, 3]) {
-      const a = createGame(seed, { loot: true });
+      const a = createGame(seed, { loot: true, autoEquip: true });
       const b = createGame(seed, { loot: false });
       simulate(a, 3600);
       simulate(b, 3600);
       with_ += a.bestDanger;
       without += b.bestDanger;
-      expect(Object.keys(a.hero.equipment).length).toBeGreaterThanOrEqual(5);
+      expect(Object.keys(a.hero.equipment).length).toBeGreaterThanOrEqual(10);
     }
     expect(with_ / 3).toBeGreaterThan(without / 3 + 5);
   });
@@ -128,5 +128,116 @@ describe('items', () => {
     const staff = makeItem(s, 10, { base: 'staff' });
     expect(gearStats({ weapon: sword, offhand: shield }).armourImplicit).toBe(shield.armour);
     expect(gearStats({ weapon: staff, offhand: shield }).armourImplicit).toBe(0);
+  });
+
+  test('13 slots with German names; every item slot has base types', () => {
+    expect(SLOTS.length).toBe(13);
+    expect(SLOTS.map((x) => SLOT_NAMES[x])).toEqual(['Kopf', 'Hals', 'Ohrringe', 'Ring 1', 'Ring 2', 'Oberkörper', 'Umhang', 'Handschuhe', 'Hose', 'Schuhe', 'Waffe', 'Nebenhand', 'Aura']);
+    for (const slot of SLOTS) expect(BASES.some((b) => slotsFor(b.slot).includes(slot))).toBe(true);
+    expect(BASES.find((b) => b.id === 'wizard')?.name).toBe('Spitzer Zauberhut');
+    const s = { rng: 3, nextId: 1 };
+    const seen = new Set<string>();
+    for (let i = 0; i < 600; i++) seen.add(makeItem(s, 30).slot);
+    expect(seen.size).toBe(12);
+  });
+});
+
+describe('manual equipment', () => {
+  const withBag = (seed = 9) => {
+    const s = createGame(seed);
+    const g = { rng: 77, nextId: s.nextId };
+    s.bag.push(makeItem(g, 8, { base: 'wizard', rarity: 1 }), makeItem(g, 8, { base: 'ring', rarity: 2 }), makeItem(g, 8, { base: 'ring', rarity: 1 }));
+    s.bag.push(makeItem(g, 8, { base: 'staff', rarity: 1 }), makeItem(g, 8, { base: 'round', rarity: 1 }), makeItem(g, 8, { base: 'ember', rarity: 0 }));
+    s.nextId = g.nextId;
+    return s;
+  };
+
+  test('drops go into the bag by default, auto-equip only as an option', () => {
+    const s = createGame(1);
+    simulate(s, 600);
+    expect(s.autoEquip).toBe(false);
+    expect(s.bag.length).toBeGreaterThan(3);
+    expect(Object.keys(s.hero.equipment).sort()).toEqual(['cloak', 'weapon']);
+    const a = createGame(1, { autoEquip: true });
+    simulate(a, 600);
+    expect(a.bag.length).toBe(0);
+    expect(Object.keys(a.hero.equipment).length).toBeGreaterThan(4);
+  });
+
+  test('equip, unequip and salvage are commands; rings fit both ring slots', () => {
+    const s = withBag();
+    const [hat, ringA, ringB] = s.bag;
+    command(s, { kind: 'equip', id: hat.id });
+    expect(s.hero.equipment.head?.id).toBe(hat.id);
+    expect(s.bag.some((x) => x.id === hat.id)).toBe(false);
+    command(s, { kind: 'equip', id: ringA.id });
+    command(s, { kind: 'equip', id: ringB.id });
+    expect(s.hero.equipment.ring1?.id).toBe(ringA.id);
+    expect(s.hero.equipment.ring2?.id).toBe(ringB.id);
+    command(s, { kind: 'equip', id: s.bag[0].id, slot: 'ring2' }); // not a ring → ignored slot hint
+    const ev = command(s, { kind: 'unequip', slot: 'head' });
+    expect(ev[0]).toMatchObject({ kind: 'equip', slot: 'head' });
+    expect(s.hero.equipment.head).toBeUndefined();
+    const gold = s.gold;
+    const n = s.bag.length;
+    command(s, { kind: 'salvage', id: hat.id });
+    expect(s.bag.length).toBe(n - 1);
+    expect(s.gold).toBeGreaterThan(gold);
+    expect(JSON.parse(JSON.stringify(s))).toEqual(s);
+  });
+
+  test('a two-handed weapon pushes the offhand into the bag and back', () => {
+    const s = withBag();
+    const staff = s.bag.find((x) => x.base === 'staff')!;
+    const shield = s.bag.find((x) => x.base === 'round')!;
+    command(s, { kind: 'equip', id: shield.id });
+    expect(s.hero.equipment.offhand?.id).toBe(shield.id);
+    command(s, { kind: 'equip', id: staff.id });
+    expect(s.hero.equipment.weapon?.id).toBe(staff.id);
+    expect(s.hero.equipment.offhand).toBeUndefined();
+    expect(s.bag.some((x) => x.id === shield.id)).toBe(true);
+    command(s, { kind: 'equip', id: shield.id });
+    expect(s.hero.equipment.offhand?.id).toBe(shield.id);
+    expect(s.hero.equipment.weapon).toBeUndefined();
+    expect(s.bag.some((x) => x.id === staff.id)).toBe(true);
+  });
+
+  test('full bag: the weakest of bag + drop is salvaged automatically', () => {
+    const s = createGame(2);
+    const g = { rng: 5, nextId: 10000 };
+    while (s.bag.length < BAG_SIZE) s.bag.push(makeItem(g, 1, { base: 'cap', rarity: 0, tier: 0 }));
+    const gold = s.gold;
+    let loot: GameEvent[] = [];
+    for (let i = 0; i < 20 * 600 && !loot.length; i++) loot = step(s).filter((e) => e.kind === 'loot');
+    expect(loot.length).toBeGreaterThan(0);
+    expect(s.bag.length).toBe(BAG_SIZE);
+    const e = loot[0] as Extract<GameEvent, { kind: 'loot' }>;
+    expect(e.action === 'salvaged' || !!e.scrapped).toBe(true);
+    expect(s.gold).toBeGreaterThan(gold);
+  });
+
+  test('"Schlechteres zerlegen" keeps upgrades and uniques', () => {
+    const s = withBag();
+    const g = { rng: 8, nextId: 20000 };
+    s.bag.push(makeItem(g, 1, { base: 'cap', rarity: 0, tier: 0 }), makeItem(g, 9, { rarity: 3 }));
+    command(s, { kind: 'equip', id: s.bag.find((x) => x.base === 'wizard')!.id });
+    command(s, { kind: 'equip', id: s.bag.find((x) => x.base === 'cap')!.id, slot: 'head' });
+    // the cap replaced the better hat: the hat is an upgrade again, the cap is not
+    command(s, { kind: 'salvageWorse' });
+    expect(s.bag.some((x) => x.base === 'wizard')).toBe(true);
+    expect(s.bag.some((x) => x.rarity === 3)).toBe(true);
+  });
+
+  test('commands keep the run deterministic', () => {
+    const run = () => {
+      const s = createGame(21);
+      for (let k = 0; k < 6; k++) {
+        simulate(s, 120);
+        for (const it of [...s.bag]) command(s, { kind: 'equip', id: it.id });
+        command(s, { kind: 'salvageWorse' });
+      }
+      return JSON.stringify(s);
+    };
+    expect(run()).toBe(run());
   });
 });

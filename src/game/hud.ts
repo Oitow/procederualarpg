@@ -1,51 +1,70 @@
 // DOM overlay for the full-screen game: compact top bar, life orb, spell cooldowns, speed + zoom
-// buttons, loot toasts, floating combat numbers, monster life bars and the equipment panel
-// (paper doll with item tooltips). All text German.
+// buttons, loot toasts, floating combat numbers, monster life bars and the equipment menu
+// (paper doll with all 13 slots, bag with filters, item card with comparison, stats). All text German.
+// Equipment changes go through the sim as commands (`actions.command`).
 
 import { BALANCE, SPELLS, type SpellId } from '../sim/data';
-import { BASE_BY_ID, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, type Item, type Slot } from '../sim/items';
-import { heroStats, type GameEvent, type GameState } from '../sim/sim';
-import { RARITY_COLORS } from './gear';
+import { BASE_BY_ID, ITEM_SLOT_NAMES, RARITY_NAMES, SLOT_NAMES, STAT_LABELS, isTwoHanded, salvageValue, slotsFor, type Item, type ItemSlot, type Slot } from '../sim/items';
+import { BAG_SIZE, heroStats, upgrade, withItem, type Command, type GameEvent, type GameState, type HeroStats } from '../sim/sim';
+import { AURA_COLORS, RARITY_COLORS } from './gear';
 
 const fmt = (n: number) => Math.floor(n).toLocaleString('de-DE');
+const dec = (n: number, d = 1) => n.toFixed(d).replace('.', ',');
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export interface HudActions {
   setSpeed(x: number): void;
   zoom(dir: number): void;
   restart(): void;
+  command(c: Command): GameEvent[];
 }
 
-const DOLL: (Slot | null)[] = ['amulet', 'helmet', 'ring', 'weapon', 'chest', 'offhand', 'gloves', 'boots', null];
+/** Paper doll: centre column is the figure (head → chest → legs → feet), the rest around it. */
+const DOLL: Slot[] = ['ears', 'head', 'neck', 'weapon', 'chest', 'offhand', 'gloves', 'legs', 'cloak', 'ring1', 'feet', 'ring2', 'aura'];
 
-export function itemCard(it: Item): string {
+/** Stats compared on the item card and shown in the stats panel. */
+const COMPARE: [string, (s: HeroStats) => number, (v: number) => string][] = [
+  ['Leben', (s) => s.maxLife, (v) => fmt(v)],
+  ['Schaden', (s) => (s.damageMin + s.damageMax) / 2, (v) => dec(v)],
+  ['DPS', (s) => s.dps, (v) => dec(v)],
+  ['Rüstung', (s) => s.armour, (v) => fmt(v)],
+  ['Kritisch', (s) => s.critChance * 100, (v) => `${dec(v)} %`],
+  ['Angriffe/s', (s) => s.attackSpeed, (v) => dec(v, 2)],
+  ['Regeneration', (s) => s.regen, (v) => `${dec(v)}/s`],
+  ['Zauberkraft', (s) => s.spell * 100, (v) => `${fmt(v)} %`],
+  ['Bewegung', (s) => s.moveSpeed, (v) => `${dec(v)} m/s`],
+];
+
+type Sel = { kind: 'slot'; slot: Slot } | { kind: 'bag'; id: number } | null;
+
+export function itemLines(it: Item): string {
   const b = BASE_BY_ID[it.base];
   const lines: string[] = [];
   if (it.dmg) lines.push(`Schaden: ${it.dmg[0]}–${it.dmg[1]}`);
   if (b.aspd && b.aspd !== 1) lines.push(`Tempo: ${b.aspd > 1 ? 'schnell' : 'langsam'}`);
-  if (b.twoHanded) lines.push('Zweihändig');
+  if (b.twoHanded) lines.push('Zweihändig – blockiert die Nebenhand');
   if (it.armour) lines.push(`Rüstung: ${it.armour}`);
   if (b.spell) lines.push(STAT_LABELS.spell(b.spell));
   if (b.crit) lines.push(STAT_LABELS.crit(b.crit));
-  const aff = it.affixes.map(([k, v]) => `<li>${esc(STAT_LABELS[k](v))}</li>`).join('');
-  return `<div class="card r${it.rarity}">
-    <b style="color:${RARITY_COLORS[it.rarity]}">${esc(it.name)}</b>
-    <small>${RARITY_NAMES[it.rarity]} · ${esc(b.name)} · Stufe ${it.level}</small>
-    <p>${lines.map(esc).join('<br>')}</p>
-    ${aff ? `<ul>${aff}</ul>` : ''}
-  </div>`;
+  if (it.implicit) lines.push(STAT_LABELS[it.implicit[0]](it.implicit[1]));
+  return lines.map(esc).join('<br>');
 }
 
 export class Hud {
   private el: Record<string, HTMLElement> = {};
   private last = new Map<string, string>();
   private open = false;
-  private selected: Slot = 'weapon';
+  private tab: 'doll' | 'bag' | 'stats' = 'doll';
+  private sel: Sel = { kind: 'slot', slot: 'weapon' };
+  private filter: ItemSlot | '' = '';
+  private sort: 'new' | 'rarity' | 'slot' | 'level' = 'new';
   private confirmUntil = 0;
   private panelDirty = true;
   private speed = 1;
+  private badgeDirty = true;
+  private state?: GameState;
 
-  constructor(root: HTMLElement, actions: HudActions) {
+  constructor(root: HTMLElement, private actions: HudActions) {
     root.innerHTML = `
       <header class="top">
         <div class="lvl"><span>Stufe <b id="h-level"></b></span><div class="xp" title="Erfahrung"><i id="h-xp"></i></div></div>
@@ -68,19 +87,22 @@ export class Hud {
         </div>
         <div class="btns">
           <button id="b-speed" aria-label="Spieltempo">1×</button>
-          <button id="b-gear" class="gear">Ausrüstung</button>
+          <button id="b-gear" class="gear">Ausrüstung<span id="badge" class="badge" hidden></span></button>
         </div>
       </footer>
       <div id="dead" class="dead" hidden>Gefallen … <small>Die Gefahr sinkt.</small></div>
       <section id="panel" class="panel" hidden aria-label="Ausrüstung">
         <div class="sheet">
-          <div class="ph"><h2>Ausrüstung</h2><button id="b-close" aria-label="Schließen">✕</button></div>
-          <div class="doll" id="doll"></div>
-          <div id="detail"></div>
-          <dl class="stats" id="stats"></dl>
-          <h3>Letzte Beute</h3>
-          <ul class="log" id="log"></ul>
-          <div class="foot"><span id="shards"></span><button id="b-restart" class="restart">Neues Spiel</button></div>
+          <div class="ph">
+            <div class="tabs" role="tablist">
+              <button data-tab="doll" role="tab">Held</button>
+              <button data-tab="bag" role="tab" id="t-bag">Tasche</button>
+              <button data-tab="stats" role="tab">Werte</button>
+            </div>
+            <button id="b-close" aria-label="Schließen">✕</button>
+          </div>
+          <div class="body" id="body"></div>
+          <div class="card-wrap" id="card"></div>
         </div>
       </section>`;
     root.querySelectorAll<HTMLElement>('[id]').forEach((e) => (this.el[e.id] = e));
@@ -93,33 +115,74 @@ export class Hud {
     this.el['z-out'].addEventListener('click', () => actions.zoom(1));
     this.el['b-gear'].addEventListener('click', () => this.toggle(true));
     this.el['b-close'].addEventListener('click', () => this.toggle(false));
-    this.el.panel.addEventListener('click', (e) => {
-      if (e.target === this.el.panel) this.toggle(false);
-      const slot = (e.target as HTMLElement).closest<HTMLElement>('[data-slot]')?.dataset.slot as Slot | undefined;
-      if (slot) {
-        this.selected = slot;
-        this.panelDirty = true;
-      }
+    this.el.panel.addEventListener('click', (e) => this.onClick(e));
+    this.el.panel.addEventListener('change', (e) => {
+      const t = e.target as HTMLSelectElement;
+      if (t.id === 'f-slot') this.filter = t.value as ItemSlot | '';
+      if (t.id === 'f-sort') this.sort = t.value as typeof this.sort;
+      this.panelDirty = true;
     });
-    this.el['b-restart'].addEventListener('click', () => {
-      const b = this.el['b-restart'];
+  }
+
+  private onClick(e: Event): void {
+    const t = e.target as HTMLElement;
+    if (t === this.el.panel) return this.toggle(false);
+    const b = t.closest<HTMLElement>('[data-tab],[data-slot],[data-id],[data-act]');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.tab) {
+      this.tab = d.tab as typeof this.tab;
+      if (this.tab === 'stats') this.sel = null;
+    } else if (d.slot) this.sel = { kind: 'slot', slot: d.slot as Slot };
+    else if (d.id) this.sel = { kind: 'bag', id: Number(d.id) };
+    else if (d.act) this.act(d.act, d.arg);
+    this.panelDirty = true;
+  }
+
+  private act(a: string, arg?: string): void {
+    const s = this.state;
+    if (!s) return;
+    let events: GameEvent[] = [];
+    const sel = this.sel;
+    if (a === 'equip' && sel?.kind === 'bag') {
+      events = this.actions.command({ kind: 'equip', id: sel.id, slot: arg as Slot | undefined });
+      const now = (Object.keys(s.hero.equipment) as Slot[]).find((k) => s.hero.equipment[k]?.id === sel.id);
+      if (now) this.sel = { kind: 'slot', slot: now };
+    } else if (a === 'unequip' && sel?.kind === 'slot') {
+      const id = s.hero.equipment[sel.slot]?.id;
+      events = this.actions.command({ kind: 'unequip', slot: sel.slot });
+      if (id && s.bag.some((it) => it.id === id)) this.sel = { kind: 'bag', id };
+    } else if (a === 'salvage' && sel?.kind === 'bag') {
+      events = this.actions.command({ kind: 'salvage', id: sel.id });
+      this.sel = null;
+    } else if (a === 'worse') {
+      events = this.actions.command({ kind: 'salvageWorse' });
+      if (sel?.kind === 'bag' && !s.bag.some((it) => it.id === sel.id)) this.sel = null;
+    } else if (a === 'restart') {
       if (performance.now() < this.confirmUntil) {
         this.confirmUntil = 0;
-        b.textContent = 'Neues Spiel';
-        actions.restart();
-        this.panelDirty = true;
+        this.actions.restart();
+        this.sel = { kind: 'slot', slot: 'weapon' };
       } else {
         this.confirmUntil = performance.now() + 3000;
-        b.textContent = 'Wirklich? Nochmal tippen';
-        setTimeout(() => (b.textContent = 'Neues Spiel'), 3000);
+        setTimeout(() => (this.panelDirty = true), 3000);
       }
-    });
+    }
+    for (const e of events) {
+      if (e.kind === 'refused') this.toast(esc(e.reason), 'bad');
+      if (e.kind === 'salvage') this.toast(`${e.items.length > 1 ? `${e.items.length} Gegenstände` : esc(e.items[0].name)} zerlegt <small>+${fmt(e.gold)} Gold · +${e.shards} Splitter</small>`);
+    }
+    this.badgeDirty = true;
   }
 
   toggle(open: boolean): void {
     this.open = open;
     this.el.panel.hidden = !open;
     this.panelDirty = true;
+    if (open) {
+      this.actions.command({ kind: 'seen' });
+      this.badgeDirty = true;
+    }
   }
 
   private set(id: string, text: string): void {
@@ -156,17 +219,24 @@ export class Hud {
     for (const e of events) {
       if (e.kind === 'loot') {
         const c = RARITY_COLORS[e.item.rarity];
-        const what = e.equipped ? 'angelegt' : `zerlegt +${e.gold} Gold`;
-        if (e.equipped || e.item.rarity >= 2) this.toast(`<b style="color:${c}">${esc(e.item.name)}</b> <small>${what}</small>`, e.equipped ? 'eq' : '');
+        const name = `<b style="color:${c}">${esc(e.item.name)}</b>`;
+        if (e.action === 'equipped') this.toast(`${name} <small>angelegt</small>`, 'eq');
+        else if (e.action === 'salvaged') this.toast(`Tasche voll: ${name} <small>zerlegt +${e.gold} Gold</small>`);
+        else {
+          if (e.scrapped) this.toast(`Tasche voll: <b style="color:${RARITY_COLORS[e.scrapped.rarity]}">${esc(e.scrapped.name)}</b> <small>zerlegt +${e.gold} Gold</small>`);
+          const better = upgrade(s, e.item).ratio > 1.0001;
+          if (better || e.item.rarity >= 1) this.toast(`${name} <small>${better ? '<span class="up">▲ besser</span>' : 'in die Tasche'}</small>`, better ? 'eq' : '');
+        }
         this.panelDirty = true;
+        this.badgeDirty = true;
       } else if (e.kind === 'levelup') this.toast(`<b class="gold">Stufe ${e.level}!</b>`, 'eq');
       else if (e.kind === 'danger' && e.level % 5 === 0) this.toast(`Gefahr <b class="red">${e.level}</b>`);
     }
     if (events.some((e) => e.kind === 'levelup')) this.panelDirty = true;
-    void s;
   }
 
   update(s: GameState): void {
+    this.state = s;
     const h = s.hero;
     const st = heroStats(h.level, h.equipment);
     this.set('h-level', String(h.level));
@@ -194,38 +264,132 @@ export class Hud {
       (el.firstChild as HTMLElement).style.height = `${k * 100}%`;
     }
     this.el.dead.hidden = h.respawn <= 0;
+    if (this.badgeDirty) {
+      this.badgeDirty = false;
+      const n = s.bag.filter((it) => it.id > s.seenId && upgrade(s, it).ratio > 1.0001).length;
+      this.el.badge.hidden = n === 0;
+      this.el.badge.textContent = String(n);
+    }
     if (this.open && this.panelDirty) this.renderPanel(s);
   }
 
+  /** Mark the menu for a redraw (e.g. after a level-up or a restart). */
+  dirty(): void {
+    this.panelDirty = true;
+    this.badgeDirty = true;
+  }
+
+  // ---------------------------------------------------------------- menu
+
   private renderPanel(s: GameState): void {
     this.panelDirty = false;
+    const sc = this.el.body.scrollTop;
+    this.el.panel.querySelectorAll<HTMLElement>('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === this.tab)));
+    this.el['t-bag'].textContent = `Tasche ${s.bag.length}/${BAG_SIZE}`;
+    if (this.sel?.kind === 'bag' && !s.bag.some((it) => this.sel?.kind === 'bag' && it.id === this.sel.id)) this.sel = null;
+    this.el.body.innerHTML = this.tab === 'doll' ? this.doll(s) : this.tab === 'bag' ? this.bag(s) : this.stats(s);
+    this.el.card.innerHTML = this.tab === 'stats' ? '' : this.card(s);
+    this.el.body.scrollTop = sc;
+  }
+
+  private doll(s: GameState): string {
     const eq = s.hero.equipment;
-    const twoHanded = eq.weapon && BASE_BY_ID[eq.weapon.base].twoHanded;
-    this.el.doll.innerHTML = DOLL.map((slot) => {
-      if (!slot) return `<div class="slot none"></div>`;
+    const two = isTwoHanded(eq.weapon);
+    return `<div class="doll">${DOLL.map((slot) => {
       const it = eq[slot];
-      const off = slot === 'offhand' && twoHanded;
-      return `<button class="slot ${slot === this.selected ? 'sel' : ''} ${off ? 'off' : ''}" data-slot="${slot}" style="--c:${it ? RARITY_COLORS[it.rarity] : '#3a3832'}">
-        <small>${SLOT_NAMES[slot]}</small><span>${it ? esc(it.name) : '—'}</span></button>`;
-    }).join('');
-    const it = eq[this.selected];
-    this.el.detail.innerHTML = it ? itemCard(it) + (this.selected === 'offhand' && twoHanded ? '<p class="note">Ungenutzt – der Stab braucht beide Hände.</p>' : '') : `<div class="card"><small>${SLOT_NAMES[this.selected]}: leer</small></div>`;
-    const st = heroStats(s.hero.level, eq);
-    const rows: [string, string][] = [
-      ['Leben', fmt(st.maxLife)],
-      ['Schaden', `${fmt(st.damageMin)}–${fmt(st.damageMax)}`],
-      ['Angriffe/s', st.attackSpeed.toFixed(2).replace('.', ',')],
-      ['DPS', fmt(st.dps)],
-      ['Rüstung', fmt(st.armour)],
-      ['Kritisch', `${Math.round(st.critChance * 100)} % · ×${st.critMulti.toFixed(2).replace('.', ',')}`],
-      ['Zauber', `+${Math.round(st.spell * 100)} %`],
-      ['Regeneration', `${st.regen.toFixed(1).replace('.', ',')}/s`],
-    ];
-    this.el.stats.innerHTML = rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
-    this.el.log.innerHTML = s.log.length
-      ? s.log.map((l) => `<li><b style="color:${RARITY_COLORS[l.item.rarity]}">${esc(l.item.name)}</b><span>${l.equipped ? 'angelegt' : `zerlegt · +${l.gold} Gold`}</span></li>`).join('')
+      const off = slot === 'offhand' && two;
+      const sel = this.sel?.kind === 'slot' && this.sel.slot === slot;
+      return `<button class="slot s-${slot} ${sel ? 'sel' : ''} ${off ? 'off' : ''}" data-slot="${slot}" style="--c:${it ? RARITY_COLORS[it.rarity] : '#3a3832'}">
+        <small>${SLOT_NAMES[slot]}</small><span>${it ? esc(it.name) : off ? 'blockiert' : '—'}</span></button>`;
+    }).join('')}<div class="figure" aria-hidden="true"></div></div>`;
+  }
+
+  private bag(s: GameState): string {
+    let list = s.bag.filter((it) => !this.filter || it.slot === this.filter);
+    const order = Object.keys(ITEM_SLOT_NAMES);
+    list = [...list].sort((a, b) =>
+      this.sort === 'rarity' ? b.rarity - a.rarity || b.id - a.id : this.sort === 'slot' ? order.indexOf(a.slot) - order.indexOf(b.slot) || b.id - a.id : this.sort === 'level' ? b.level - a.level || b.id - a.id : b.id - a.id,
+    );
+    const worse = s.bag.filter((it) => it.rarity < 3 && upgrade(s, it).ratio <= 1.0001).length;
+    const opt = (v: string, label: string, cur: string) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${label}</option>`;
+    const tiles = list
+      .map((it) => {
+        const up = upgrade(s, it).ratio > 1.0001;
+        const sel = this.sel?.kind === 'bag' && this.sel.id === it.id;
+        const fresh = it.id > s.seenId;
+        return `<button class="tile ${sel ? 'sel' : ''}" data-id="${it.id}" style="--c:${RARITY_COLORS[it.rarity]}">
+          <small>${ITEM_SLOT_NAMES[it.slot]} · ${it.level}${fresh ? ' · neu' : ''}</small><span>${esc(BASE_BY_ID[it.base].name)}</span>${up ? '<i class="up">▲</i>' : ''}</button>`;
+      })
+      .join('');
+    return `<div class="filters">
+        <label>Platz <select id="f-slot">${opt('', 'Alle', this.filter)}${(Object.keys(ITEM_SLOT_NAMES) as ItemSlot[]).map((k) => opt(k, ITEM_SLOT_NAMES[k], this.filter)).join('')}</select></label>
+        <label>Sortieren <select id="f-sort">${opt('new', 'Neueste', this.sort)}${opt('rarity', 'Seltenheit', this.sort)}${opt('slot', 'Platz', this.sort)}${opt('level', 'Stufe', this.sort)}</select></label>
+      </div>
+      <div class="grid">${tiles || '<p class="note">Die Tasche ist leer. Beute landet hier.</p>'}</div>
+      <button class="worse" data-act="worse" ${worse ? '' : 'disabled'}>Schlechteres zerlegen (${worse})</button>`;
+  }
+
+  private stats(s: GameState): string {
+    const h = s.hero;
+    const st = heroStats(h.level, h.equipment);
+    const a = h.equipment.aura;
+    const rows = COMPARE.map(([k, f, show]) => `<div><dt>${k}</dt><dd>${show(f(st))}</dd></div>`);
+    rows.splice(2, 0, `<div><dt>Spanne</dt><dd>${fmt(st.damageMin)}–${fmt(st.damageMax)}</dd></div>`);
+    rows.splice(5, 1, `<div><dt>Kritisch</dt><dd>${dec(st.critChance * 100)} % · ×${dec(st.critMulti, 2)}</dd></div>`);
+    rows.push(`<div class="wide"><dt>Aura</dt><dd>${a ? `<b style="color:${AURA_COLORS[a.base]}">${esc(BASE_BY_ID[a.base].name)}</b> ${a.implicit ? esc(STAT_LABELS[a.implicit[0]](a.implicit[1])) : ''}` : '—'}</dd></div>`);
+    const log = s.log.length
+      ? s.log.map((l) => `<li><b style="color:${RARITY_COLORS[l.item.rarity]}">${esc(l.item.name)}</b><span>${l.action === 'bag' ? 'Tasche' : l.action === 'equipped' ? 'angelegt' : `zerlegt · +${l.gold} Gold`}</span></li>`).join('')
       : '<li><span>Noch nichts gefunden.</span></li>';
-    this.el.shards.textContent = `Splitter: ${fmt(s.shards)} · Tode: ${s.deaths} · Beste Gefahr: ${s.bestDanger}`;
+    const confirm = performance.now() < this.confirmUntil;
+    return `<dl class="stats">${rows.join('')}</dl>
+      <h3>Letzte Beute</h3><ul class="log">${log}</ul>
+      <div class="foot"><span>Splitter: ${fmt(s.shards)} · Tode: ${s.deaths} · Beste Gefahr: ${s.bestDanger}</span>
+      <button class="restart" data-act="restart">${confirm ? 'Wirklich? Nochmal tippen' : 'Neues Spiel'}</button></div>`;
+  }
+
+  private card(s: GameState): string {
+    const sel = this.sel;
+    const eq = s.hero.equipment;
+    if (!sel) return `<div class="card empty"><small>Tippe einen Platz oder einen Gegenstand an.</small></div>`;
+    if (sel.kind === 'slot') {
+      const it = eq[sel.slot];
+      if (!it) {
+        const n = s.bag.filter((x) => slotsFor(x.slot).includes(sel.slot)).length;
+        return `<div class="card empty"><small>${SLOT_NAMES[sel.slot]}: leer${n ? ` · ${n} passende in der Tasche` : ''}</small>
+          ${n ? `<div class="acts"><button data-tab="bag" data-act="none">Zur Tasche</button></div>` : ''}</div>`;
+      }
+      const blocked = sel.slot === 'offhand' && isTwoHanded(eq.weapon);
+      return this.itemCard(it, `${blocked ? '<p class="note">Ungenutzt – die Waffe braucht beide Hände.</p>' : ''}<div class="acts"><button data-act="unequip">Ablegen</button></div>`);
+    }
+    const it = s.bag.find((x) => x.id === sel.id);
+    if (!it) return '';
+    const slots = slotsFor(it.slot);
+    const target = upgrade(s, it).slot;
+    const cur = eq[target];
+    const before = heroStats(s.hero.level, eq);
+    const after = heroStats(s.hero.level, withItem(eq, target, it));
+    const deltas = COMPARE.map(([k, f, show]) => {
+      const d = f(after) - f(before);
+      if (Math.abs(d) < 0.005) return '';
+      return `<span class="${d > 0 ? 'pos' : 'neg'}">${k} ${d > 0 ? '+' : '−'}${show(Math.abs(d))}</span>`;
+    }).join('');
+    const v = salvageValue(it);
+    const equip = slots.length > 1
+      ? slots.map((x) => `<button class="go" data-act="equip" data-arg="${x}">${SLOT_NAMES[x]}</button>`).join('')
+      : `<button class="go" data-act="equip">Ausrüsten</button>`;
+    const vs = `<p class="vs">Statt ${cur ? `<b style="color:${RARITY_COLORS[cur.rarity]}">${esc(cur.name)}</b>` : `${SLOT_NAMES[target]} (leer)`}:</p><div class="delta">${deltas || '<span>keine Änderung</span>'}</div>`;
+    return this.itemCard(it, `${vs}<div class="acts">${equip}<button class="salv" data-act="salvage">Zerlegen <small>+${v.gold} Gold</small></button></div>`);
+  }
+
+  private itemCard(it: Item, extra: string): string {
+    const b = BASE_BY_ID[it.base];
+    const aff = it.affixes.map(([k, v]) => `<li>${esc(STAT_LABELS[k](v))}</li>`).join('');
+    return `<div class="card r${it.rarity}">
+      <b style="color:${RARITY_COLORS[it.rarity]}">${esc(it.name)}</b>
+      <small>${RARITY_NAMES[it.rarity]} · ${esc(b.name)} · ${ITEM_SLOT_NAMES[it.slot]} · Stufe ${it.level}</small>
+      <div class="cols"><p>${itemLines(it)}</p>${aff ? `<ul>${aff}</ul>` : ''}</div>
+      ${extra}
+    </div>`;
   }
 }
 

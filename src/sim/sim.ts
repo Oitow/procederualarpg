@@ -2,7 +2,7 @@
 // No DOM, no rendering – the view only reads the state and the returned events.
 
 import { BALANCE, MONSTERS, MONSTER_BY_ID, SPELLS, curve, type MonsterShape, type SpellId } from './data';
-import { BASE_BY_ID, gearStats, makeItem, rollRarity, salvageValue, type Equipment, type Item, type Slot } from './items';
+import { BASE_BY_ID, gearStats, isTwoHanded, makeItem, rollRarity, salvageValue, slotsFor, type Equipment, type Item, type Slot } from './items';
 import { chance, int, pick, rand, range } from './rng';
 import { pathZ } from './world';
 
@@ -18,6 +18,8 @@ export interface HeroStats {
   regen: number;
   /** Spell damage bonus (fraction). */
   spell: number;
+  /** Movement speed (m/s). */
+  moveSpeed: number;
   dps: number;
 }
 
@@ -81,16 +83,31 @@ export interface PendingSpell {
   damage: number;
 }
 
+/** What happened to a drop: into the bag, worn (auto-equip), or salvaged (bag full / auto-equip). */
+export type LootAction = 'bag' | 'equipped' | 'salvaged';
+
 export interface LootEntry {
   item: Item;
-  equipped: boolean;
+  action: LootAction;
+  /** Item that was salvaged to make room (bag full), if not the drop itself. */
+  scrapped?: Item;
   gold: number;
   shards: number;
   time: number;
 }
 
+export const BAG_SIZE = 36;
+
+/** Player commands (equipment menu). Applied between ticks; deterministic, no rng. */
+export type Command =
+  | { kind: 'equip'; id: number; slot?: Slot }
+  | { kind: 'unequip'; slot: Slot }
+  | { kind: 'salvage'; id: number }
+  | { kind: 'salvageWorse' }
+  | { kind: 'seen' };
+
 export interface GameState {
-  version: 2;
+  version: 3;
   rng: number;
   time: number;
   hero: Hero;
@@ -111,6 +128,12 @@ export interface GameState {
   bestDanger: number;
   /** false: no item drops (balance baseline). */
   loot: boolean;
+  /** true: drops are equipped automatically by power score (tests, balance, offline). */
+  autoEquip: boolean;
+  /** Unequipped items (manual play). */
+  bag: Item[];
+  /** Highest item id the player has looked at in the menu (for the "new upgrades" badge). */
+  seenId: number;
   /** Last items found (newest first). */
   log: LootEntry[];
 }
@@ -125,7 +148,10 @@ export type GameEvent =
   | { kind: 'danger'; level: number }
   | { kind: 'cast'; spell: SpellId; x: number; z: number }
   | { kind: 'impact'; spell: SpellId; x: number; z: number; radius: number }
-  | { kind: 'loot'; item: Item; equipped: boolean; gold: number; shards: number; x: number; z: number };
+  | { kind: 'loot'; item: Item; action: LootAction; scrapped?: Item; gold: number; shards: number; x: number; z: number }
+  | { kind: 'equip'; slot: Slot; item?: Item }
+  | { kind: 'salvage'; items: Item[]; gold: number; shards: number }
+  | { kind: 'refused'; reason: string };
 
 const H = BALANCE.hero;
 const M = BALANCE.monster;
@@ -153,6 +179,7 @@ export function heroStats(level: number, eq: Equipment = {}): HeroStats {
     critMulti: H.critMulti + g.critDmg,
     regen: g.regen,
     spell: g.spell,
+    moveSpeed: H.moveSpeed * (1 + Math.min(0.5, g.move)),
     dps: 0,
   };
   s.dps = ((damageMin + damageMax) / 2) * s.attackSpeed * (1 + s.critChance * (s.critMulti - 1));
@@ -169,7 +196,7 @@ export function power(level: number, eq: Equipment, danger: number): number {
   return (s.dps + spells) * ehp;
 }
 
-export function createGame(seed: number, opts: { loot?: boolean } = {}): GameState {
+export function createGame(seed: number, opts: { loot?: boolean; autoEquip?: boolean } = {}): GameState {
   const hero: Hero = {
     level: 1,
     xp: 0,
@@ -189,7 +216,7 @@ export function createGame(seed: number, opts: { loot?: boolean } = {}): GameSta
     equipment: {},
   };
   const s: GameState = {
-    version: 2,
+    version: 3,
     rng: seed | 0,
     time: 0,
     hero,
@@ -206,9 +233,16 @@ export function createGame(seed: number, opts: { loot?: boolean } = {}): GameSta
     deaths: 0,
     bestDanger: 1,
     loot: opts.loot ?? true,
+    autoEquip: opts.autoEquip ?? false,
+    bag: [],
+    seenId: 0,
     log: [],
   };
   hero.equipment.weapon = makeItem(s, 1, { base: 'sword', rarity: 0, tier: 0 });
+  // Starter cloak from its own rng so the main sequence stays as before
+  const kit = { rng: seed ^ 0x5eed, nextId: s.nextId };
+  hero.equipment.cloak = makeItem(kit, 1, { base: 'travel', rarity: 0, tier: 0 });
+  s.nextId = kit.nextId;
   hero.life = heroStats(1, hero.equipment).maxLife;
   return s;
 }
@@ -259,34 +293,148 @@ function spawnPack(s: GameState, events: GameEvent[]): void {
   events.push({ kind: 'spawn', count, champion: champIndex >= 0 });
 }
 
+/** Switch to a new equipment set (no bag handling). Gained max life is added, lost max life clamps. */
+function wear(s: GameState, next: Equipment): void {
+  const h = s.hero;
+  const before = heroStats(h.level, h.equipment).maxLife;
+  h.equipment = next;
+  const after = heroStats(h.level, h.equipment).maxLife;
+  h.life = Math.min(after, h.life + Math.max(0, after - before));
+}
+
+/** The equipment if `item` were worn in `slot` (a two-handed weapon pushes the offhand out and vice versa). */
+export function withItem(eq: Equipment, slot: Slot, item: Item): Equipment {
+  const out: Equipment = { ...eq, [slot]: item };
+  if (slot === 'weapon' && isTwoHanded(item)) delete out.offhand;
+  if (slot === 'offhand' && isTwoHanded(eq.weapon)) delete out.weapon;
+  return out;
+}
+
+/** Best slot for an item and the power ratio it gives there (> 1 = upgrade). */
+export function upgrade(s: GameState, item: Item): { slot: Slot; ratio: number } {
+  const h = s.hero;
+  const base = power(h.level, h.equipment, s.danger);
+  let best = { slot: slotsFor(item.slot)[0], ratio: -1 };
+  for (const slot of slotsFor(item.slot)) {
+    const ratio = power(h.level, withItem(h.equipment, slot, item), s.danger) / base;
+    // Prefer an empty ring slot on ties
+    if (ratio > best.ratio + 1e-9) best = { slot, ratio };
+  }
+  return best;
+}
+
+function scrap(s: GameState, items: Item[]): { gold: number; shards: number } {
+  let gold = 0;
+  let shards = 0;
+  for (const it of items) {
+    const v = salvageValue(it);
+    gold += v.gold;
+    shards += v.shards;
+  }
+  s.gold += gold;
+  s.shards += shards;
+  return { gold, shards };
+}
+
 function dropLoot(s: GameState, e: Enemy, events: GameEvent[]): void {
   const n = e.champion ? BALANCE.loot.championDrops : chance(s, BALANCE.loot.dropChance) ? 1 : 0;
   for (let i = 0; i < n; i++) {
     const rarity = rollRarity(s, e.level, e.champion);
     const item = makeItem(s, e.level, { rarity });
     const h = s.hero;
-    const candidate: Equipment = { ...h.equipment, [item.slot]: item };
-    const equipped = power(h.level, candidate, s.danger) > power(h.level, h.equipment, s.danger) * 1.0001;
-    let gold = 0;
-    let shards = 0;
-    const old = h.equipment[item.slot];
-    const scrap = equipped ? old : item;
-    if (equipped) {
-      const before = heroStats(h.level, h.equipment).maxLife;
-      h.equipment[item.slot as Slot] = item;
-      const after = heroStats(h.level, h.equipment).maxLife;
-      h.life = Math.min(after, h.life + Math.max(0, after - before));
+    let action: LootAction = 'bag';
+    let scrapped: Item | undefined;
+    let value = { gold: 0, shards: 0 };
+    if (s.autoEquip) {
+      const up = upgrade(s, item);
+      if (up.ratio > 1.0001) {
+        action = 'equipped';
+        const next = withItem(h.equipment, up.slot, item);
+        const out = Object.values(h.equipment).filter((it) => !Object.values(next).includes(it));
+        wear(s, next);
+        value = scrap(s, out);
+      } else {
+        action = 'salvaged';
+        value = scrap(s, [item]);
+      }
+    } else if (s.bag.length < BAG_SIZE) {
+      s.bag.push(item);
+    } else {
+      // Bag full: salvage the weakest of the bag and the new drop (uniques are kept if possible).
+      const score = (it: Item) => upgrade(s, it).ratio + (it.rarity === 3 ? 10 : 0);
+      let worst = item;
+      let worstScore = score(item);
+      for (const it of s.bag) {
+        const sc = score(it);
+        if (sc < worstScore) {
+          worst = it;
+          worstScore = sc;
+        }
+      }
+      if (worst === item) action = 'salvaged';
+      else {
+        s.bag.splice(s.bag.indexOf(worst), 1);
+        s.bag.push(item);
+        scrapped = worst;
+      }
+      value = scrap(s, [worst]);
     }
-    if (scrap) {
-      const v = salvageValue(scrap);
-      gold = v.gold;
-      shards = v.shards;
-      s.gold += gold;
-      s.shards += shards;
-    }
-    s.log.unshift({ item, equipped, gold, shards, time: s.time });
+    s.log.unshift({ item, action, scrapped, gold: value.gold, shards: value.shards, time: s.time });
     if (s.log.length > LOG_SIZE) s.log.length = LOG_SIZE;
-    events.push({ kind: 'loot', item, equipped, gold, shards, x: e.x, z: e.z });
+    events.push({ kind: 'loot', item, action, scrapped, gold: value.gold, shards: value.shards, x: e.x, z: e.z });
+  }
+}
+
+/** Apply a player command from the equipment menu. Returns events (equip changes, salvage, refusals). */
+export function command(s: GameState, c: Command): GameEvent[] {
+  const h = s.hero;
+  const events: GameEvent[] = [];
+  const refuse = (reason: string) => (events.push({ kind: 'refused', reason }), events);
+  switch (c.kind) {
+    case 'equip': {
+      const idx = s.bag.findIndex((it) => it.id === c.id);
+      if (idx < 0) return refuse('Gegenstand nicht in der Tasche.');
+      const item = s.bag[idx];
+      const slots = slotsFor(item.slot);
+      const slot = c.slot && slots.includes(c.slot) ? c.slot : slots.find((x) => !h.equipment[x]) ?? upgrade(s, item).slot;
+      const next = withItem(h.equipment, slot, item);
+      const out = Object.values(h.equipment).filter((it) => !Object.values(next).includes(it)) as Item[];
+      if (s.bag.length - 1 + out.length > BAG_SIZE) return refuse('Die Tasche ist voll.');
+      s.bag.splice(idx, 1);
+      const changed = (Object.keys({ ...h.equipment, ...next }) as Slot[]).filter((k) => h.equipment[k] !== next[k]);
+      wear(s, next);
+      s.bag.push(...out);
+      for (const k of changed) events.push({ kind: 'equip', slot: k, item: next[k] });
+      return events;
+    }
+    case 'unequip': {
+      const it = h.equipment[c.slot];
+      if (!it) return events;
+      if (s.bag.length >= BAG_SIZE) return refuse('Die Tasche ist voll.');
+      const next = { ...h.equipment };
+      delete next[c.slot];
+      wear(s, next);
+      s.bag.push(it);
+      events.push({ kind: 'equip', slot: c.slot });
+      return events;
+    }
+    case 'salvage': {
+      const idx = s.bag.findIndex((it) => it.id === c.id);
+      if (idx < 0) return refuse('Gegenstand nicht in der Tasche.');
+      const [it] = s.bag.splice(idx, 1);
+      events.push({ kind: 'salvage', items: [it], ...scrap(s, [it]) });
+      return events;
+    }
+    case 'salvageWorse': {
+      const worse = s.bag.filter((it) => it.rarity < 3 && upgrade(s, it).ratio <= 1.0001);
+      if (!worse.length) return events;
+      s.bag = s.bag.filter((it) => !worse.includes(it));
+      events.push({ kind: 'salvage', items: worse, ...scrap(s, worse) });
+      return events;
+    }
+    case 'seen':
+      s.seenId = Math.max(s.seenId, ...s.bag.map((it) => it.id), 0);
+      return events;
   }
 }
 
@@ -479,14 +627,14 @@ export function step(s: GameState): GameEvent[] {
         damageEnemy(s, target, range(s, stats.damageMin, stats.damageMax) * (crit ? stats.critMulti : 1), crit, events);
       }
     } else if (!casting) {
-      moveToward(h, target.x, target.z, H.moveSpeed * dt);
+      moveToward(h, target.x, target.z, stats.moveSpeed * dt);
     }
   } else if (!casting) {
     // Walk along the winding road
     const ax = h.x + 3;
     const az = pathZ(ax);
     const before = { x: h.x, z: h.z };
-    s.travel += moveToward(h, ax, az, H.moveSpeed * dt);
+    s.travel += moveToward(h, ax, az, stats.moveSpeed * dt);
     h.facing = Math.atan2(h.x - before.x, h.z - before.z);
   }
   inCombat ||= alive.length > 0;

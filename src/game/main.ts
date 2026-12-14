@@ -3,23 +3,24 @@
 
 import * as THREE from 'three';
 import { BALANCE, MONSTER_BY_ID, SPELLS } from '../sim/data';
-import { createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
+import { BAG_SIZE, command, createGame, heroStats, simulate, step, type Enemy, type GameEvent, type GameState } from '../sim/sim';
+import { SLOTS, isTwoHanded, makeItem, type Slot } from '../sim/items';
 import { BIOME_NAMES, biomeAt } from '../sim/world';
 import { Fx } from './fx';
-import { RARITY_COLORS } from './gear';
+import { AURA_COLORS, RARITY_COLORS } from './gear';
 import { Hud, Overlay } from './hud';
 import { animate, buildHero, buildMonster, dressHero, flash, type Pose, type Rig } from './models';
 import { disposeRig } from './parts';
 import { CUTOUT, PixelPipeline } from './pixel';
 import { Terrain, WATER_Y, groundHeight, type LightSource } from './terrain';
 
-const SAVE_KEY = 'gloomvale-idle.save.v2';
+const SAVE_KEY = 'gloomvale-idle.save.v3';
 
 function load(): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     const s = raw ? (JSON.parse(raw) as GameState) : null;
-    return s && s.version === 2 ? s : null;
+    return s && s.version === 3 ? s : null;
   } catch {
     return null;
   }
@@ -54,6 +55,8 @@ const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 120);
 const CAM_DIR = new THREE.Vector3(Math.sin(Math.PI / 4), 0.82, Math.cos(Math.PI / 4)).normalize();
 const CAM_DIST = 40;
 const pipe = new PixelPipeline(renderer, camera);
+// Finer art pixels than the old style probe: the hero is ~50 art pixels tall at the default zoom
+pipe.pixelSize = 2;
 
 scene.add(new THREE.HemisphereLight('#6680b4', '#1c2614', 2.0));
 const moon = new THREE.DirectionalLight('#aec2ea', 2.5);
@@ -127,8 +130,29 @@ const hud = new Hud(document.getElementById('ui')!, {
     state = createGame(newSeed());
     save(state);
     resetView();
+    hud.dirty();
+  },
+  command: (c) => {
+    const events = command(state, c);
+    if (events.length) onEvents(events);
+    syncGear();
+    save(state);
+    return events;
   },
 });
+
+/** Item ids currently built on the hero rig, per slot: rebuild only what changed. */
+const worn = new Map<Slot, number>();
+function syncGear(): void {
+  const eq = state.hero.equipment;
+  const two = isTwoHanded(eq.weapon);
+  for (const slot of SLOTS) {
+    const id = (eq[slot]?.id ?? 0) * (slot === 'offhand' && two ? -1 : 1);
+    if (worn.get(slot) === id) continue;
+    worn.set(slot, id);
+    dressHero(hero, slot, eq);
+  }
+}
 
 function resetView(): void {
   for (const m of mobs.values()) disposeRig(m.rig);
@@ -137,6 +161,8 @@ function resetView(): void {
   disposeRig(hero);
   hero = buildHero(state.hero.equipment);
   scene.add(hero.root);
+  worn.clear();
+  syncGear();
   view.x = state.hero.x;
   view.z = state.hero.z;
   prevHero = [view.x, view.z];
@@ -195,7 +221,6 @@ function onEvents(events: GameEvent[]): void {
       }
       case 'loot':
         fx.loot(e.x, e.z, RARITY_COLORS[e.item.rarity], e.item.rarity);
-        if (e.equipped) dressHero(hero, e.item.slot, h.equipment);
         break;
       case 'levelup':
         fx.levelUp(view.x, view.z);
@@ -228,10 +253,10 @@ function onEvents(events: GameEvent[]): void {
 
 // ------------------------------------------------------------------ camera + zoom input
 
-const ZMIN = 5;
-const ZMAX = 18;
+const ZMIN = 3.2;
+const ZMAX = 14;
 const clampZoom = (z: number) => Math.min(ZMAX, Math.max(ZMIN, z));
-let zoomTarget = 7;
+let zoomTarget = 5.6;
 let zoomNow = zoomTarget;
 
 canvas.addEventListener('wheel', (e) => {
@@ -357,6 +382,23 @@ function updateLights(t: number): void {
   fp.needsUpdate = true;
 }
 
+/** Aura: rotating ground ring + rising sparks in the aura colour. */
+let auraAcc = 0;
+function updateAura(dt: number, t: number, hy: number): void {
+  const a = state.hero.equipment.aura;
+  if (!hero.aura || !a) return;
+  hero.aura.rotation.y = t * 0.7 - hero.root.rotation.y;
+  hero.aura.position.y = 0.02 + Math.sin(t * 2) * 0.01;
+  auraAcc += dt * (10 + a.tier * 3);
+  const c = AURA_COLORS[a.base] ?? '#ffffff';
+  while (auraAcc >= 1) {
+    auraAcc--;
+    const ang = Math.random() * Math.PI * 2;
+    const r = 0.35 + Math.random() * 0.35;
+    fx.glow.add({ x: view.x + Math.sin(ang) * r, y: hy + 0.05, z: view.z + Math.cos(ang) * r, vx: 0, vy: 0.6 + Math.random() * 0.7, vz: 0, sx: 0.05, sy: 0.05, sz: 0.05, mode: 2, life: 0.9 + Math.random() * 0.6, color: c });
+  }
+}
+
 function attackPhase(timer: number, period: number, engaged: boolean): { wind: number; strike: number } {
   if (!engaged) return { wind: -1, strike: timer < 0.3 ? timer / 0.3 : -1 };
   const W = Math.min(0.32, period * 0.45);
@@ -420,9 +462,10 @@ function render(dt: number, alpha: number, t: number): void {
     hurt: h.hurt < 0.25 ? 1 - h.hurt / 0.25 : 0,
     dead: h.respawn > 0 ? 1 - h.respawn / BALANCE.hero.respawnTime : 0,
     feet,
-    shield: !!h.equipment.offhand && h.equipment.weapon?.base !== 'staff',
+    shield: !!h.equipment.offhand && !isTwoHanded(h.equipment.weapon) && h.equipment.offhand.base !== 'tome',
   };
   animate(hero, pose);
+  updateAura(dt, t, hy);
   flash(hero, h.hurt < 0.1 ? 0.5 : 0);
   lantern.position.set(view.x, hy + 1.2, view.z);
   lantern.intensity = 7 * (0.9 + 0.1 * Math.sin(t * 11) * Math.sin(t * 4.3));
@@ -521,7 +564,7 @@ function resize(): void {
 }
 new ResizeObserver(resize).observe(canvas);
 resize();
-if (Math.min(canvas.clientWidth, canvas.clientHeight) > 600) zoomTarget = zoomNow = 11;
+if (Math.min(canvas.clientWidth, canvas.clientHeight) > 600) zoomTarget = zoomNow = 8.5;
 terrain.update(state.hero.x, state.hero.z, Math.max(22, zoomNow * 2), 99);
 resetView();
 
@@ -570,6 +613,39 @@ document.addEventListener('visibilitychange', () => {
   },
   setSpeed: (x: number) => (speed = x),
   zoom: (z: number) => (zoomTarget = zoomNow = clampZoom(z)),
+  command: (c: Parameters<typeof command>[1]) => hud['actions'].command(c),
+  menu: (open: boolean) => hud.toggle(open),
+  /** Freeze the sim and turn the hero (visual checks); angle 0.785 = facing the camera. */
+  pose: (facing: number) => {
+    speed = 1e-6;
+    state.enemies = [];
+    state.hero.facing = facing;
+    view.facing = facing;
+    state.hero.engaged = false;
+    state.hero.hurt = 9;
+  },
+  /** CSS px of the hero's feet and head (visual checks: size in art pixels). */
+  heroScreen: () => {
+    const y = groundHeight(view.x, view.z);
+    return { feet: pipe.project(view.x, y, view.z), head: pipe.project(view.x, y + hero.height, view.z), px: pipe.pixelSize, view: zoomNow };
+  },
+  /** Visual checks: put the given base types on the hero (rarity / tier optional). */
+  kit: (bases: string[], rarity = 0, tier = 1, seed = 1) => {
+    const g = { rng: seed, nextId: 900000 };
+    for (const b of bases) {
+      const it = makeItem(g, 20, { base: b, rarity: rarity as 0, tier });
+      const slot = it.slot === 'ring' ? (state.hero.equipment.ring1?.id! >= 900000 ? 'ring2' : 'ring1') : it.slot;
+      state.hero.equipment[slot] = it;
+    }
+    syncGear();
+  },
+  /** Add items to the bag (menu checks). */
+  loot: (n: number, level = 12) => {
+    const g = { rng: n * 7 + 3, nextId: state.nextId };
+    for (let i = 0; i < n && state.bag.length < BAG_SIZE; i++) state.bag.push(makeItem(g, level, { rarity: (i % 4) as 0 }));
+    state.nextId = g.nextId;
+    hud.dirty();
+  },
   info: () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, chunks: terrain.chunks.size, programs: renderer.info.programs?.length }),
   fastForward: (sec: number) => {
     simulate(state, sec);

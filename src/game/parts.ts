@@ -44,6 +44,8 @@ export interface Rig {
   wingTips?: THREE.Group[];
   tail?: THREE.Group[];
   cloak?: THREE.Group;
+  /** Ground ring of the aura (rotates on its own). */
+  aura?: THREE.Group;
   mat: THREE.MeshStandardMaterial;
   glow: THREE.MeshBasicMaterial;
   /** Colours of the body (for shatter particles). */
@@ -60,6 +62,8 @@ export interface Part {
   m: THREE.Matrix4;
   color: THREE.Color;
   glow: boolean;
+  /** Pre-built triangles (bone-local positions + colours) instead of a shape template. */
+  raw?: { pos: number[]; col: number[] };
 }
 
 const Q = new THREE.Quaternion();
@@ -86,6 +90,11 @@ export class Layer {
   glowBox(bone: THREE.Object3D, size: [number, number, number], pos: [number, number, number], color: string | THREE.Color): this {
     return this.add(bone, 'box', size, pos, color, undefined, true);
   }
+  /** Raw triangles (from the cloth builder). */
+  raw(bone: THREE.Object3D, pos: number[], col: number[], glow = false): this {
+    if (pos.length) this.parts.push({ bone, shape: 'box', m: new THREE.Matrix4(), color: new THREE.Color(), glow, raw: { pos, col } });
+    return this;
+  }
 
   commit(): void {
     clearLayer(this.rig, this.name);
@@ -93,7 +102,11 @@ export class Layer {
     for (const p of this.parts) {
       let b = byBone.get(p.bone);
       if (!b) byBone.set(p.bone, (b = { solid: new GeoBuilder(), glow: new GeoBuilder() }));
-      (p.glow ? b.glow : b.solid).add(SHAPES[p.shape], p.m, p.color);
+      const g = p.glow ? b.glow : b.solid;
+      if (p.raw) {
+        for (const v of p.raw.pos) g.pos.push(v);
+        for (const v of p.raw.col) g.col.push(v);
+      } else g.add(SHAPES[p.shape], p.m, p.color);
     }
     const meshes: THREE.Mesh[] = [];
     for (const [bone, b] of byBone) {

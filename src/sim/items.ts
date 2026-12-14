@@ -3,31 +3,45 @@
 
 import { chance, int, pick, rand, range, type HasRng } from './rng';
 
-export type Slot = 'weapon' | 'offhand' | 'helmet' | 'chest' | 'gloves' | 'boots' | 'amulet' | 'ring';
-export const SLOTS: readonly Slot[] = ['weapon', 'offhand', 'helmet', 'chest', 'gloves', 'boots', 'amulet', 'ring'];
+/** Where an item goes: rings fit both ring slots. */
+export type ItemSlot = 'head' | 'neck' | 'ears' | 'ring' | 'chest' | 'cloak' | 'gloves' | 'legs' | 'feet' | 'weapon' | 'offhand' | 'aura';
+/** Equipment slots of the hero. */
+export type Slot = Exclude<ItemSlot, 'ring'> | 'ring1' | 'ring2';
+export const SLOTS: readonly Slot[] = ['head', 'neck', 'ears', 'ring1', 'ring2', 'chest', 'cloak', 'gloves', 'legs', 'feet', 'weapon', 'offhand', 'aura'];
 export const SLOT_NAMES: Record<Slot, string> = {
-  weapon: 'Waffe',
-  offhand: 'Schild',
-  helmet: 'Helm',
-  chest: 'Rüstung',
+  head: 'Kopf',
+  neck: 'Hals',
+  ears: 'Ohrringe',
+  ring1: 'Ring 1',
+  ring2: 'Ring 2',
+  chest: 'Oberkörper',
+  cloak: 'Umhang',
   gloves: 'Handschuhe',
-  boots: 'Stiefel',
-  amulet: 'Amulett',
-  ring: 'Ring',
+  legs: 'Hose',
+  feet: 'Schuhe',
+  weapon: 'Waffe',
+  offhand: 'Nebenhand',
+  aura: 'Aura',
 };
+export const ITEM_SLOT_NAMES: Record<ItemSlot, string> = { ...SLOT_NAMES, ring: 'Ring' } as Record<ItemSlot, string>;
+/** Equipment slots an item of this kind can be worn in. */
+export const slotsFor = (s: ItemSlot): Slot[] => (s === 'ring' ? ['ring1', 'ring2'] : [s]);
+/** Relative drop frequency per item slot (before the base type weights). */
+const SLOT_WEIGHT: Record<ItemSlot, number> = { weapon: 1.3, offhand: 0.8, head: 1, neck: 0.8, ears: 0.7, ring: 1.2, chest: 1, cloak: 0.9, gloves: 1, legs: 1, feet: 1, aura: 0.6 };
 
 /** 0 normal, 1 magic, 2 rare, 3 unique */
 export type Rarity = 0 | 1 | 2 | 3;
 export const RARITY_NAMES = ['Gewöhnlich', 'Magisch', 'Selten', 'Einzigartig'] as const;
 
-export type StatKey = 'dmg' | 'dmgPct' | 'aspd' | 'crit' | 'critDmg' | 'life' | 'armour' | 'regen' | 'spell';
+export type StatKey = 'dmg' | 'dmgPct' | 'aspd' | 'crit' | 'critDmg' | 'life' | 'armour' | 'regen' | 'spell' | 'move';
+export const STAT_KEYS: readonly StatKey[] = ['dmg', 'dmgPct', 'aspd', 'crit', 'critDmg', 'life', 'armour', 'regen', 'spell', 'move'];
 
 type Gender = 'm' | 'f' | 'n' | 'p';
-type Kind = 'metal' | 'leather' | 'cloth' | 'jewel';
+export type Kind = 'metal' | 'leather' | 'cloth' | 'jewel' | 'bone' | 'rune';
 
 export interface BaseType {
   id: string;
-  slot: Slot;
+  slot: ItemSlot;
   name: string;
   gender: Gender;
   kind: Kind;
@@ -41,33 +55,73 @@ export interface BaseType {
   armour?: number;
   /** Implicit spell damage (fraction). */
   spell?: number;
+  /** Implicit stat: rolled like an affix of that key, times the factor (jewellery, auras). */
+  imp?: [StatKey, number];
+  /** Own material words instead of the kind's (e.g. the gold chain is always gold). */
+  materials?: readonly string[];
   weight: number;
 }
 
 export const BASES: readonly BaseType[] = [
+  // Waffe
   { id: 'dagger', slot: 'weapon', name: 'Dolch', gender: 'm', kind: 'metal', minLevel: 1, dmg: 0.68, aspd: 1.3, crit: 0.06, weight: 1 },
   { id: 'sword', slot: 'weapon', name: 'Klinge', gender: 'f', kind: 'metal', minLevel: 1, dmg: 1, aspd: 1, weight: 1.2 },
   { id: 'axe', slot: 'weapon', name: 'Axt', gender: 'f', kind: 'metal', minLevel: 2, dmg: 1.3, aspd: 0.84, weight: 1 },
   { id: 'mace', slot: 'weapon', name: 'Streitkolben', gender: 'm', kind: 'metal', minLevel: 4, dmg: 1.18, aspd: 0.9, crit: 0.02, weight: 1 },
   { id: 'staff', slot: 'weapon', name: 'Stab', gender: 'm', kind: 'cloth', minLevel: 3, dmg: 1.05, aspd: 0.95, spell: 0.35, twoHanded: true, weight: 0.8 },
+  // Nebenhand
   { id: 'buckler', slot: 'offhand', name: 'Faustschild', gender: 'm', kind: 'metal', minLevel: 1, armour: 0.6, weight: 1 },
   { id: 'round', slot: 'offhand', name: 'Rundschild', gender: 'm', kind: 'leather', minLevel: 4, armour: 1, weight: 1 },
   { id: 'tower', slot: 'offhand', name: 'Turmschild', gender: 'm', kind: 'metal', minLevel: 11, armour: 1.5, weight: 0.8 },
-  { id: 'hood', slot: 'helmet', name: 'Kapuze', gender: 'f', kind: 'cloth', minLevel: 1, armour: 0.3, spell: 0.08, weight: 1 },
-  { id: 'cap', slot: 'helmet', name: 'Lederkappe', gender: 'f', kind: 'leather', minLevel: 1, armour: 0.5, weight: 1 },
-  { id: 'helm', slot: 'helmet', name: 'Helm', gender: 'm', kind: 'metal', minLevel: 4, armour: 0.8, weight: 1 },
-  { id: 'greathelm', slot: 'helmet', name: 'Topfhelm', gender: 'm', kind: 'metal', minLevel: 10, armour: 1.05, weight: 0.8 },
-  { id: 'horned', slot: 'helmet', name: 'Hörnerhelm', gender: 'm', kind: 'metal', minLevel: 16, armour: 1.2, weight: 0.6 },
+  { id: 'tome', slot: 'offhand', name: 'Zauberbuch', gender: 'n', kind: 'cloth', minLevel: 3, spell: 0.2, weight: 0.7 },
+  // Kopf
+  { id: 'hood', slot: 'head', name: 'Kapuze', gender: 'f', kind: 'cloth', minLevel: 1, armour: 0.3, spell: 0.06, weight: 1 },
+  { id: 'cap', slot: 'head', name: 'Lederkappe', gender: 'f', kind: 'leather', minLevel: 1, armour: 0.5, weight: 1 },
+  { id: 'wizard', slot: 'head', name: 'Spitzer Zauberhut', gender: 'm', kind: 'cloth', minLevel: 2, armour: 0.25, spell: 0.14, weight: 1 },
+  { id: 'helm', slot: 'head', name: 'Helm', gender: 'm', kind: 'metal', minLevel: 4, armour: 0.8, weight: 1 },
+  { id: 'greathelm', slot: 'head', name: 'Topfhelm', gender: 'm', kind: 'metal', minLevel: 10, armour: 1.05, weight: 0.8 },
+  { id: 'horned', slot: 'head', name: 'Hörnerhelm', gender: 'm', kind: 'metal', minLevel: 16, armour: 1.2, weight: 0.6 },
+  { id: 'circlet', slot: 'head', name: 'Reif', gender: 'm', kind: 'jewel', minLevel: 6, armour: 0.2, imp: ['spell', 0.6], weight: 0.6 },
+  { id: 'crown', slot: 'head', name: 'Krone', gender: 'f', kind: 'jewel', minLevel: 14, armour: 0.35, imp: ['life', 0.8], weight: 0.4 },
+  // Hals
+  { id: 'goldchain', slot: 'neck', name: 'Goldkette', gender: 'f', kind: 'jewel', minLevel: 1, imp: ['life', 0.6], materials: ['Dünn', 'Schlicht', 'Schwer', 'Prunkvoll', 'Königlich'], weight: 1 },
+  { id: 'amulet', slot: 'neck', name: 'Amulett', gender: 'n', kind: 'jewel', minLevel: 2, imp: ['spell', 0.6], weight: 1 },
+  { id: 'bonechain', slot: 'neck', name: 'Knochenkette', gender: 'f', kind: 'bone', minLevel: 3, imp: ['critDmg', 0.6], weight: 0.8 },
+  // Ohrringe
+  { id: 'studs', slot: 'ears', name: 'Ohrstecker', gender: 'p', kind: 'jewel', minLevel: 2, imp: ['crit', 0.5], weight: 1 },
+  { id: 'hoops', slot: 'ears', name: 'Kreolen', gender: 'p', kind: 'jewel', minLevel: 3, imp: ['aspd', 0.5], weight: 1 },
+  { id: 'drops', slot: 'ears', name: 'Ohrgehänge', gender: 'n', kind: 'jewel', minLevel: 5, imp: ['spell', 0.5], weight: 0.8 },
+  // Ring
+  { id: 'ring', slot: 'ring', name: 'Ring', gender: 'm', kind: 'jewel', minLevel: 1, weight: 1 },
+  { id: 'signet', slot: 'ring', name: 'Siegelring', gender: 'm', kind: 'jewel', minLevel: 4, imp: ['dmg', 0.5], weight: 0.7 },
+  // Oberkörper
   { id: 'robe', slot: 'chest', name: 'Gewand', gender: 'n', kind: 'cloth', minLevel: 1, armour: 0.45, spell: 0.12, weight: 1 },
   { id: 'leather', slot: 'chest', name: 'Lederwams', gender: 'n', kind: 'leather', minLevel: 1, armour: 0.75, weight: 1 },
   { id: 'chain', slot: 'chest', name: 'Kettenhemd', gender: 'n', kind: 'metal', minLevel: 5, armour: 1.05, weight: 1 },
   { id: 'plate', slot: 'chest', name: 'Plattenpanzer', gender: 'm', kind: 'metal', minLevel: 12, armour: 1.4, weight: 0.8 },
+  // Umhang
+  { id: 'travel', slot: 'cloak', name: 'Reiseumhang', gender: 'm', kind: 'cloth', minLevel: 1, armour: 0.25, weight: 1 },
+  { id: 'hooded', slot: 'cloak', name: 'Kapuzenmantel', gender: 'm', kind: 'cloth', minLevel: 3, armour: 0.3, spell: 0.05, weight: 1 },
+  { id: 'fur', slot: 'cloak', name: 'Fellumhang', gender: 'm', kind: 'leather', minLevel: 5, armour: 0.45, weight: 0.9 },
+  { id: 'rag', slot: 'cloak', name: 'Fetzenumhang', gender: 'm', kind: 'cloth', minLevel: 1, armour: 0.15, imp: ['regen', 0.6], weight: 0.7 },
+  // Handschuhe
+  { id: 'wraps', slot: 'gloves', name: 'Handwickel', gender: 'p', kind: 'cloth', minLevel: 1, armour: 0.2, imp: ['aspd', 0.3], weight: 0.8 },
   { id: 'gloves', slot: 'gloves', name: 'Handschuhe', gender: 'p', kind: 'leather', minLevel: 1, armour: 0.35, weight: 1 },
   { id: 'gauntlets', slot: 'gloves', name: 'Panzerhandschuhe', gender: 'p', kind: 'metal', minLevel: 6, armour: 0.55, weight: 1 },
-  { id: 'boots', slot: 'boots', name: 'Stiefel', gender: 'p', kind: 'leather', minLevel: 1, armour: 0.35, weight: 1 },
-  { id: 'greaves', slot: 'boots', name: 'Panzerstiefel', gender: 'p', kind: 'metal', minLevel: 6, armour: 0.55, weight: 1 },
-  { id: 'amulet', slot: 'amulet', name: 'Amulett', gender: 'n', kind: 'jewel', minLevel: 2, weight: 0.7 },
-  { id: 'ring', slot: 'ring', name: 'Ring', gender: 'm', kind: 'jewel', minLevel: 2, weight: 0.8 },
+  // Hose
+  { id: 'trousers', slot: 'legs', name: 'Stoffhose', gender: 'f', kind: 'cloth', minLevel: 1, armour: 0.3, weight: 1 },
+  { id: 'leggings', slot: 'legs', name: 'Lederhose', gender: 'f', kind: 'leather', minLevel: 1, armour: 0.45, weight: 1 },
+  { id: 'chainlegs', slot: 'legs', name: 'Kettenbeinlinge', gender: 'p', kind: 'metal', minLevel: 5, armour: 0.7, weight: 1 },
+  { id: 'platelegs', slot: 'legs', name: 'Plattenbeinschienen', gender: 'p', kind: 'metal', minLevel: 12, armour: 0.95, weight: 0.8 },
+  // Schuhe
+  { id: 'sandals', slot: 'feet', name: 'Sandalen', gender: 'p', kind: 'leather', minLevel: 1, armour: 0.2, imp: ['move', 0.6], weight: 0.8 },
+  { id: 'boots', slot: 'feet', name: 'Stiefel', gender: 'p', kind: 'leather', minLevel: 1, armour: 0.35, weight: 1 },
+  { id: 'greaves', slot: 'feet', name: 'Panzerstiefel', gender: 'p', kind: 'metal', minLevel: 6, armour: 0.55, weight: 1 },
+  // Aura
+  { id: 'ember', slot: 'aura', name: 'Glutaura', gender: 'f', kind: 'rune', minLevel: 3, imp: ['dmgPct', 1.2], weight: 1 },
+  { id: 'frost', slot: 'aura', name: 'Frostaura', gender: 'f', kind: 'rune', minLevel: 3, imp: ['armour', 1.6], weight: 1 },
+  { id: 'shadow', slot: 'aura', name: 'Schattenaura', gender: 'f', kind: 'rune', minLevel: 5, imp: ['crit', 1.2], weight: 1 },
+  { id: 'holy', slot: 'aura', name: 'Lichtaura', gender: 'f', kind: 'rune', minLevel: 5, imp: ['regen', 1.6], weight: 1 },
 ];
 export const BASE_BY_ID: Record<string, BaseType> = Object.fromEntries(BASES.map((b) => [b.id, b]));
 
@@ -77,6 +131,8 @@ export const MATERIALS: Record<Kind, readonly string[]> = {
   leather: ['Rissig', 'Grob', 'Gegerbt', 'Gehärtet', 'Drachenledern'],
   cloth: ['Zerschlissen', 'Schlicht', 'Fein', 'Bestickt', 'Geweiht'],
   jewel: ['Kupfern', 'Silbern', 'Golden', 'Kristallen', 'Sternensilbern'],
+  bone: ['Morsch', 'Bleich', 'Geschnitzt', 'Uralt', 'Verflucht'],
+  rune: ['Schwach', 'Matt', 'Klar', 'Strahlend', 'Gleißend'],
 };
 export const TIERS = 5;
 
@@ -85,23 +141,25 @@ interface AffixDef {
   prefix: boolean;
   /** Adjective stems (prefix) or genitive phrases (suffix), weaker → stronger roll. */
   names: readonly string[];
-  slots: readonly Slot[];
+  slots: readonly ItemSlot[];
   base: number;
   perLevel: number;
 }
 
-const ARMOUR_SLOTS: Slot[] = ['offhand', 'helmet', 'chest', 'gloves', 'boots'];
+const ARMOUR_SLOTS: ItemSlot[] = ['offhand', 'head', 'chest', 'cloak', 'gloves', 'legs', 'feet'];
 export const AFFIXES: readonly AffixDef[] = [
   { key: 'dmg', prefix: true, names: ['Scharf', 'Grausam', 'Mörderisch'], slots: ['weapon', 'gloves', 'ring'], base: 1, perLevel: 0.42 },
-  { key: 'dmgPct', prefix: true, names: ['Wütend', 'Blutrünstig', 'Rasend'], slots: ['weapon', 'amulet', 'ring', 'gloves'], base: 0.08, perLevel: 0.006 },
-  { key: 'spell', prefix: true, names: ['Glühend', 'Arkan', 'Sternenhell'], slots: ['weapon', 'helmet', 'amulet', 'ring', 'offhand'], base: 0.1, perLevel: 0.008 },
+  { key: 'dmgPct', prefix: true, names: ['Wütend', 'Blutrünstig', 'Rasend'], slots: ['weapon', 'neck', 'ring', 'gloves', 'aura'], base: 0.08, perLevel: 0.006 },
+  { key: 'spell', prefix: true, names: ['Glühend', 'Arkan', 'Sternenhell'], slots: ['weapon', 'head', 'neck', 'ears', 'ring', 'offhand', 'aura'], base: 0.1, perLevel: 0.008 },
   { key: 'armour', prefix: true, names: ['Robust', 'Unbeugsam', 'Felsenfest'], slots: ARMOUR_SLOTS, base: 2, perLevel: 0.9 },
-  { key: 'life', prefix: false, names: ['des Fuchses', 'des Bären', 'des Wals'], slots: [...ARMOUR_SLOTS, 'amulet', 'ring'], base: 6, perLevel: 2.2 },
-  { key: 'aspd', prefix: false, names: ['der Eile', 'des Sturms', 'des Wirbelwinds'], slots: ['weapon', 'gloves', 'ring'], base: 0.05, perLevel: 0.0022 },
-  { key: 'crit', prefix: false, names: ['der Präzision', 'des Falken', 'des Adlerauges'], slots: ['weapon', 'gloves', 'amulet', 'helmet'], base: 0.02, perLevel: 0.0008 },
-  { key: 'critDmg', prefix: false, names: ['der Grausamkeit', 'des Henkers', 'des Schlächters'], slots: ['weapon', 'amulet', 'ring'], base: 0.15, perLevel: 0.01 },
-  { key: 'regen', prefix: false, names: ['der Heilung', 'des Trolls', 'der Ewigkeit'], slots: ['chest', 'helmet', 'amulet', 'ring', 'boots'], base: 0.6, perLevel: 0.12 },
+  { key: 'life', prefix: false, names: ['des Fuchses', 'des Bären', 'des Wals'], slots: [...ARMOUR_SLOTS, 'neck', 'ring', 'ears'], base: 6, perLevel: 2.2 },
+  { key: 'aspd', prefix: false, names: ['der Eile', 'des Sturms', 'des Wirbelwinds'], slots: ['weapon', 'gloves', 'ring', 'ears'], base: 0.05, perLevel: 0.0022 },
+  { key: 'crit', prefix: false, names: ['der Präzision', 'des Falken', 'des Adlerauges'], slots: ['weapon', 'gloves', 'neck', 'head', 'ears'], base: 0.02, perLevel: 0.0008 },
+  { key: 'critDmg', prefix: false, names: ['der Grausamkeit', 'des Henkers', 'des Schlächters'], slots: ['weapon', 'neck', 'ring'], base: 0.15, perLevel: 0.01 },
+  { key: 'regen', prefix: false, names: ['der Heilung', 'des Trolls', 'der Ewigkeit'], slots: ['chest', 'head', 'neck', 'ring', 'feet', 'cloak', 'aura'], base: 0.6, perLevel: 0.12 },
+  { key: 'move', prefix: false, names: ['der Wanderschaft', 'des Hirsches', 'des Windes'], slots: ['feet', 'cloak', 'legs'], base: 0.04, perLevel: 0.0012 },
 ];
+const AFFIX_BY_KEY = Object.fromEntries(AFFIXES.map((a) => [a.key, a])) as Record<StatKey, AffixDef>;
 
 export const STAT_LABELS: Record<StatKey, (v: number) => string> = {
   dmg: (v) => `+${fmt(v)} Schaden`,
@@ -113,6 +171,7 @@ export const STAT_LABELS: Record<StatKey, (v: number) => string> = {
   armour: (v) => `+${fmt(v)} Rüstung`,
   regen: (v) => `+${v.toFixed(1).replace('.', ',')} Leben pro Sekunde`,
   spell: (v) => `+${pct(v)} % Zauberschaden`,
+  move: (v) => `+${pct(v)} % Bewegungstempo`,
 };
 const fmt = (v: number) => String(Math.round(v));
 const pct = (v: number, d = 0) => (v * 100).toFixed(d).replace('.', ',');
@@ -129,13 +188,16 @@ export const UNIQUES: readonly UniqueDef[] = [
   { name: 'Krone der Asche', base: 'horned', affixes: [['spell', 1.5], ['life', 1.6], ['critDmg', 1.6]] },
   { name: 'Hautwandler', base: 'leather', affixes: [['life', 2.5], ['regen', 2], ['aspd', 1.2]] },
   { name: 'Blutschwur', base: 'ring', affixes: [['dmg', 1.6], ['critDmg', 2], ['life', 1]] },
+  { name: 'Sternenhut', base: 'wizard', affixes: [['spell', 2.2], ['crit', 1.4], ['life', 1]] },
+  { name: 'Mantel der Gehenkten', base: 'rag', affixes: [['life', 1.8], ['move', 2], ['regen', 1.5]] },
+  { name: 'Herz der Glut', base: 'ember', affixes: [['dmgPct', 1.6], ['spell', 1.6], ['life', 1]] },
 ];
 
 const RARE_WORDS = ['Wolfszahn', 'Grabesruf', 'Blutmond', 'Aschenwind', 'Knochenbrecher', 'Sturmkrähe', 'Nachtschatten', 'Totenglocke', 'Eisenwurz', 'Rabenschrei', 'Moorlicht', 'Dornenherz', 'Schädelsang', 'Frostbiss'];
 
 export interface Item {
   id: number;
-  slot: Slot;
+  slot: ItemSlot;
   base: string;
   rarity: Rarity;
   level: number;
@@ -145,18 +207,26 @@ export interface Item {
   dmg?: [number, number];
   /** Implicit armour. */
   armour?: number;
+  /** Implicit stat of the base type (jewellery, auras). */
+  implicit?: [StatKey, number];
   affixes: [StatKey, number][];
-  /** Seed for small visual variations (colours, gem placement). */
+  /** Seed for visual variations (colours, gem placement, procedural looks). */
   look: number;
 }
 
 const ENDINGS: Record<Gender, string> = { m: 'er', f: 'e', n: 'es', p: 'e' };
 export const adj = (stem: string, g: Gender) => stem + ENDINGS[g];
 
+/** 13 slots instead of 8: every roll is a bit weaker so the balance targets hold. */
+export const AFFIX_K = 0.8;
+
 function affixValue(a: AffixDef, level: number, q: number): number {
-  const v = (a.base + a.perLevel * level) * q;
+  const v = (a.base + a.perLevel * level) * q * AFFIX_K;
   return a.key === 'dmg' || a.key === 'life' || a.key === 'armour' ? Math.max(1, Math.round(v)) : Math.round(v * 1000) / 1000;
 }
+
+/** Implicit stats are weaker than a full affix roll. */
+const IMPLICIT_K = 0.5;
 
 function implicits(item: Item, b: BaseType): void {
   const L = item.level;
@@ -166,32 +236,48 @@ function implicits(item: Item, b: BaseType): void {
     item.dmg = [Math.max(1, Math.round(avg * 0.7)), Math.max(2, Math.round(avg * 1.3))];
   }
   if (b.armour) item.armour = Math.max(1, Math.round((2 + L * 1.0) * b.armour * tierK));
+  if (b.imp) item.implicit = [b.imp[0], affixValue(AFFIX_BY_KEY[b.imp[0]], L, b.imp[1] * tierK * IMPLICIT_K)];
 }
 
 export interface MakeOpts {
-  slot?: Slot;
+  slot?: ItemSlot;
   base?: string;
   rarity?: Rarity;
   tier?: number;
 }
 
-/** Roll a new item of the given item level. Deterministic for the rng state. */
-export function makeItem(s: HasRng & { nextId: number }, level: number, opts: MakeOpts = {}): Item {
-  let b: BaseType;
-  if (opts.base) b = BASE_BY_ID[opts.base];
-  else {
-    const pool = BASES.filter((x) => x.minLevel <= level && (!opts.slot || x.slot === opts.slot));
-    const total = pool.reduce((a, x) => a + x.weight * (x.slot === 'weapon' ? 1.1 : 1), 0);
-    let r = rand(s) * total;
-    b = pool[pool.length - 1];
-    for (const x of pool) {
-      r -= x.weight * (x.slot === 'weapon' ? 1.1 : 1);
-      if (r <= 0) {
-        b = x;
-        break;
-      }
+function pickBase(s: HasRng, level: number, slot?: ItemSlot): BaseType {
+  const pool = BASES.filter((x) => x.minLevel <= level && (!slot || x.slot === slot));
+  // Two stages: slot first (so slots with many base types are not over-represented), then base.
+  const bySlot = new Map<ItemSlot, BaseType[]>();
+  for (const b of pool) bySlot.set(b.slot, [...(bySlot.get(b.slot) ?? []), b]);
+  const slots = [...bySlot.keys()];
+  let r = rand(s) * slots.reduce((a, k) => a + SLOT_WEIGHT[k], 0);
+  let chosen = slots[slots.length - 1];
+  for (const k of slots) {
+    r -= SLOT_WEIGHT[k];
+    if (r <= 0) {
+      chosen = k;
+      break;
     }
   }
+  const list = bySlot.get(chosen)!;
+  let q = rand(s) * list.reduce((a, x) => a + x.weight, 0);
+  for (const x of list) {
+    q -= x.weight;
+    if (q <= 0) return x;
+  }
+  return list[list.length - 1];
+}
+
+/** Material word of an item (tier), declined for the base type. */
+export function materialName(b: BaseType, tier: number): string {
+  return adj((b.materials ?? MATERIALS[b.kind])[tier], b.gender);
+}
+
+/** Roll a new item of the given item level. Deterministic for the rng state. */
+export function makeItem(s: HasRng & { nextId: number }, level: number, opts: MakeOpts = {}): Item {
+  const b = opts.base ? BASE_BY_ID[opts.base] : pickBase(s, level, opts.slot);
   const rarity: Rarity = opts.rarity ?? 0;
   const tier = opts.tier ?? Math.min(TIERS - 1, Math.max(0, Math.floor((level - 1) / 8) - (chance(s, 0.25) ? 1 : 0)));
   const item: Item = { id: s.nextId++, slot: b.slot, base: b.id, rarity, level, tier, name: '', affixes: [], look: int(s, 0, 9999) };
@@ -205,17 +291,13 @@ export function makeItem(s: HasRng & { nextId: number }, level: number, opts: Ma
     item.tier = Math.min(TIERS - 1, item.tier + 1);
     item.name = u.name;
     implicits(item, ub);
-    for (const [key, k] of u.affixes) {
-      const a = AFFIXES.find((x) => x.key === key)!;
-      item.affixes.push([key, affixValue(a, level, k * range(s, 0.85, 1))]);
-    }
+    for (const [key, k] of u.affixes) item.affixes.push([key, affixValue(AFFIX_BY_KEY[key], level, k * range(s, 0.85, 1))]);
     return item;
   }
 
   implicits(item, b);
-  const material = adj(MATERIALS[b.kind][tier], b.gender);
   if (rarity === 0) {
-    item.name = `${material} ${b.name}`;
+    item.name = `${materialName(b, tier)} ${b.name}`;
     return item;
   }
   const want = rarity === 1 ? int(s, 1, 2) : int(s, 3, 4);
@@ -241,7 +323,7 @@ export function makeItem(s: HasRng & { nextId: number }, level: number, opts: Ma
     }
   }
   if (rarity === 1) item.name = [prefixName, b.name, suffixName].filter(Boolean).join(' ');
-  else item.name = `${pick(s, RARE_WORDS)}-${b.name}`;
+  else item.name = `${pick(s, RARE_WORDS)}-${b.name.split(' ').pop()}`;
   return item;
 }
 
@@ -256,19 +338,21 @@ export function rollRarity(s: HasRng, level: number, champion: boolean): Rarity 
 
 export type Equipment = Partial<Record<Slot, Item>>;
 
-/** Summed affix + implicit stats of the worn gear (two-handed weapon disables the offhand). */
-export function gearStats(eq: Equipment): Record<StatKey, number> & { weapon?: Item; armourImplicit: number } {
-  const out = { dmg: 0, dmgPct: 0, aspd: 0, crit: 0, critDmg: 0, life: 0, armour: 0, regen: 0, spell: 0, armourImplicit: 0 } as Record<StatKey, number> & {
-    weapon?: Item;
-    armourImplicit: number;
-  };
-  const twoHanded = eq.weapon ? BASE_BY_ID[eq.weapon.base].twoHanded : false;
+export const isTwoHanded = (it?: Item) => !!it && !!BASE_BY_ID[it.base].twoHanded;
+
+export type GearStats = Record<StatKey, number> & { weapon?: Item; armourImplicit: number };
+
+/** Summed affix + implicit stats of the worn gear (a two-handed weapon disables the offhand). */
+export function gearStats(eq: Equipment): GearStats {
+  const out = { dmg: 0, dmgPct: 0, aspd: 0, crit: 0, critDmg: 0, life: 0, armour: 0, regen: 0, spell: 0, move: 0, armourImplicit: 0 } as GearStats;
+  const twoHanded = isTwoHanded(eq.weapon);
   for (const slot of SLOTS) {
     const it = eq[slot];
     if (!it || (slot === 'offhand' && twoHanded)) continue;
     const b = BASE_BY_ID[it.base];
     if (it.armour) out.armourImplicit += it.armour;
     if (b.spell) out.spell += b.spell;
+    if (it.implicit) out[it.implicit[0]] += it.implicit[1];
     for (const [k, v] of it.affixes) out[k] += v;
   }
   out.weapon = eq.weapon;

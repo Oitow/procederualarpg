@@ -2,8 +2,8 @@
 // Local space: Y up, facing +Z, right hand at −X. Pixelation turns the boxes into "sprites".
 
 import * as THREE from 'three';
-import { makeItem, type Item } from '../sim/items';
-import { dress, weaponStyle } from './gear';
+import { SLOTS, isTwoHanded, makeItem, type Item, type Slot } from '../sim/items';
+import { SKIN, dress, weaponStyle } from './gear';
 import { Layer, newRig, pivot, type AttackStyle, type Kind, type Rig } from './parts';
 
 export type { Rig, Kind } from './parts';
@@ -42,43 +42,53 @@ function humanoidBones(r: Rig, p: Humanoid): void {
   }
 }
 
-export function buildHero(eq: Partial<Record<string, Item>>): Rig {
-  const r = newRig('hero', 1.86, 'slash');
-  humanoidBones(r, { hipY: 0.92, thigh: 0.42, shin: 0.42, shoulderX: 0.3, shoulderY: 0.46, upper: 0.31, fore: 0.29, headY: 0.56 });
+/** Characters are a bit larger than the world props so equipment details read. */
+export const CHAR_SCALE = 1.12;
+
+export function buildHero(eq: Partial<Record<Slot, Item>>): Rig {
+  const r = newRig('hero', 1.86 * CHAR_SCALE, 'slash');
+  r.root.scale.setScalar(CHAR_SCALE);
+  humanoidBones(r, { hipY: 0.92, thigh: 0.42, shin: 0.42, shoulderX: 0.28, shoulderY: 0.46, upper: 0.3, fore: 0.28, headY: 0.57 });
   const L = new Layer(r, 'body');
-  const pants = '#3d3128';
-  const shirt = '#7a6a52';
-  L.box(r.hips, [0.4, 0.2, 0.26], [0, -0.04, 0], pants);
+  // Underlayer: what shows when a slot is empty or through holes in the gear
+  const under = '#4a3c2e';
+  L.box(r.hips, [0.38, 0.18, 0.24], [0, -0.04, 0], under);
+  L.box(r.spine!, [0.4, 0.56, 0.25], [0, 0.28, 0], under);
   for (let i = 0; i < 2; i++) {
-    L.box(r.thighs[i], [0.17, 0.44, 0.19], [0, -0.21, 0], pants);
-    L.box(r.shins[i], [0.15, 0.42, 0.17], [0, -0.2, 0], pants);
-    L.box(r.shoulders[i], [0.13, 0.32, 0.14], [0, -0.15, 0], shirt);
-    L.box(r.elbows[i], [0.12, 0.29, 0.13], [0, -0.14, 0], shirt);
+    L.box(r.thighs[i], [0.16, 0.42, 0.18], [0, -0.21, 0], SKIN);
+    L.box(r.shins[i], [0.14, 0.42, 0.16], [0, -0.2, 0], SKIN);
+    L.box(r.shoulders[i], [0.12, 0.3, 0.13], [0, -0.15, 0], SKIN);
+    L.box(r.elbows[i], [0.11, 0.28, 0.12], [0, -0.14, 0], SKIN);
   }
+  // Neck (where the chain sits) and a readable face
   const h = r.head!;
-  L.box(r.spine!, [0.13, 0.1, 0.13], [0, 0.55, 0], '#b88a62');
-  L.box(h, [0.28, 0.28, 0.28], [0, 0.16, 0.02], '#c99a70');
-  L.box(h, [0.05, 0.05, 0.02], [0.07, 0.17, 0.165], '#1a120c');
-  L.box(h, [0.05, 0.05, 0.02], [-0.07, 0.17, 0.165], '#1a120c');
-  L.box(h, [0.04, 0.06, 0.04], [0, 0.12, 0.17], '#b5845c');
-  L.box(h, [0.2, 0.08, 0.04], [0, 0.05, 0.155], '#4a3220'); // beard
-  // Cloak hangs from the shoulders
-  r.cloak = pivot(r.spine!, 0, 0.52, -0.17);
-  L.box(r.cloak, [0.42, 0.8, 0.05], [0, -0.4, 0], '#8e2a20');
-  L.box(r.cloak, [0.46, 0.08, 0.08], [0, 0, 0.02], '#6e1e18');
+  L.box(r.spine!, [0.13, 0.12, 0.13], [0, 0.57, 0.01], '#b88a62');
+  L.box(h, [0.27, 0.28, 0.27], [0, 0.16, 0.02], '#d6a67c');
+  L.box(h, [0.045, 0.04, 0.02], [0.062, 0.175, 0.16], '#1a120c');
+  L.box(h, [0.045, 0.04, 0.02], [-0.062, 0.175, 0.16], '#1a120c');
+  L.box(h, [0.04, 0.05, 0.04], [0, 0.13, 0.17], '#c08c62');
+  L.box(h, [0.2, 0.06, 0.04], [0, 0.055, 0.155], '#6a4628'); // short beard
+  for (const s of [-1, 1]) L.box(h, [0.03, 0.07, 0.05], [s * 0.145, 0.14, 0.0], '#b5845c'); // ears
+  // Hair (hats cover the top)
+  L.box(h, [0.29, 0.06, 0.29], [0, 0.3, 0.0], '#3b2616');
+  L.box(h, [0.29, 0.2, 0.06], [0, 0.2, -0.13], '#3b2616');
+  for (const s of [-1, 1]) L.box(h, [0.04, 0.12, 0.14], [s * 0.14, 0.23, -0.05], '#3b2616');
+  // Cloak bone hangs from the shoulders; aura ring on the ground
+  r.cloak = pivot(r.spine!, 0, 0.55, -0.2);
+  r.aura = pivot(r.root, 0, 0, 0);
   // Lantern on the left hip
   L.box(r.hips, [0.04, 0.08, 0.04], [0.26, 0.0, 0.08], '#2a2018');
   L.add(r.hips, 'box', [0.11, 0.14, 0.11], [0.26, -0.1, 0.08], '#ffb35a', undefined, true);
   L.box(r.hips, [0.13, 0.03, 0.13], [0.26, -0.02, 0.08], '#3a2a18');
   L.commit();
-  for (const slot of ['helmet', 'chest', 'gloves', 'boots', 'weapon', 'offhand', 'amulet'] as const) dressHero(r, slot, eq);
+  for (const slot of SLOTS) dressHero(r, slot, eq);
   return r;
 }
 
-/** (Re)build one equipment slot of the hero. */
-export function dressHero(r: Rig, slot: string, eq: Partial<Record<string, Item>>): void {
-  const twoHanded = eq.weapon?.base === 'staff';
-  dress(r, slot as never, eq[slot], true, slot === 'offhand' && twoHanded);
+/** (Re)build one equipment slot of the hero (a two-handed weapon hides the offhand). */
+export function dressHero(r: Rig, slot: Slot, eq: Partial<Record<Slot, Item>>): void {
+  const twoHanded = isTwoHanded(eq.weapon);
+  dress(r, slot, eq[slot], true, slot === 'offhand' && twoHanded);
   if (slot === 'weapon') {
     r.style = weaponStyle(eq.weapon);
     if (eq.offhand) dress(r, 'offhand', eq.offhand, true, twoHanded);
@@ -91,8 +101,10 @@ let monsterGear = { rng: 1234567, nextId: 1 };
 
 export function buildMonster(kind: Exclude<Kind, 'hero'>, champion: boolean, seed: number): Rig {
   const r = kind === 'rat' ? rat() : kind === 'bat' ? bat() : kind === 'skeleton' ? skeleton(champion, seed) : kind === 'wolf' ? wolf() : ghoul();
+  r.root.scale.setScalar(CHAR_SCALE);
+  r.height *= CHAR_SCALE;
   if (champion) {
-    r.root.scale.setScalar(1.3);
+    r.root.scale.setScalar(1.3 * CHAR_SCALE);
     r.height *= 1.3;
     r.mat.color.set('#c8d4ff');
     r.mat.emissive.set('#16224a');
@@ -135,7 +147,7 @@ function skeleton(champion: boolean, seed: number): Rig {
   const wpn = makeItem(g, 5, { base: ['sword', 'axe', 'mace'][seed % 3], rarity: champion ? 2 : 0, tier: champion ? 2 : 0 });
   dress(r, 'weapon', wpn, false);
   r.style = weaponStyle(wpn);
-  if (champion || seed % 4 === 0) dress(r, 'helmet', makeItem(g, 5, { base: champion ? 'horned' : 'helm', rarity: champion ? 2 : 0, tier: champion ? 3 : 0 }), false);
+  if (champion || seed % 4 === 0) dress(r, 'head', makeItem(g, 5, { base: champion ? 'horned' : 'helm', rarity: champion ? 2 : 0, tier: champion ? 3 : 0 }), false);
   if (champion || seed % 3 === 0) dress(r, 'offhand', makeItem(g, 5, { base: champion ? 'tower' : 'buckler', rarity: champion ? 2 : 0, tier: champion ? 3 : 0 }), false);
   return r;
 }
@@ -403,7 +415,10 @@ function humanoid(r: Rig, p: Pose): void {
   sL.rotation.set(s * 0.55 * sp + lurchArms, 0, idleOut);
   eR.rotation.x = -0.18 - Math.max(0, -s) * 0.45 * sp;
   eL.rotation.x = -0.18 - Math.max(0, s) * 0.45 * sp;
-  if (r.cloak) r.cloak.rotation.x = 0.08 + sp * 0.45 + Math.sin(p.t * 2.3 + p.phase) * 0.05 + (1 - sp) * breathe * 0.02;
+  if (r.cloak) {
+    r.cloak.rotation.x = 0.06 + sp * 0.3 + Math.sin(p.t * 2.3 + p.phase) * 0.05 + (1 - sp) * breathe * 0.02;
+    r.cloak.rotation.z = Math.sin(p.t * 1.7 + p.phase * 0.5) * 0.04 * (0.4 + sp);
+  }
 
   const k = attackKey(r, p);
   const fight = k !== null;
