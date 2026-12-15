@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build:artifact": "node scripts/build-artifact.mjs lab && node scripts/build-artifact.mjs game && node scripts/build-artifact.mjs grim"
+    "build:artifact": "node scripts/build-artifact.mjs lab && node scripts/build-artifact.mjs game && node scripts/build-artifact.mjs grim && node scripts/build-artifact.mjs breed"
   },
   "dependencies": {
     "lil-gui": "^0.21.0",

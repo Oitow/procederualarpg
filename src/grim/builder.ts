@@ -26,6 +26,8 @@ export interface Style {
   metal?: number; // 0..1 specular + scratches
   emit?: number; // 0..1 self-illumination
   jitter?: number; // per-face colour variance
+  /** optional per-vertex colour (patterns: belly, stripes). c = ring centre. */
+  paint?: (p: V3, c: V3, out: THREE.Color) => void;
 }
 
 /** One cross-section of a tube: elliptical radii rx (side) / rz (front), bone assignment. */
@@ -41,7 +43,7 @@ export interface Ring {
   rot?: number; // section twist (radians)
 }
 
-interface Vtx { p: V3; b0: number; b1: number; w1: number; shade: number }
+interface Vtx { p: V3; b0: number; b1: number; w1: number; shade: number; col?: THREE.Color }
 
 export class MeshBuilder {
   private pos: number[] = [];
@@ -64,7 +66,8 @@ export class MeshBuilder {
     for (const v of [a, b, c]) {
       this.pos.push(v.p.x, v.p.y, v.p.z);
       const k = j * v.shade;
-      this.col.push(this.c.r * k, this.c.g * k, this.c.b * k);
+      const cc = v.col ?? this.c;
+      this.col.push(cc.r * k, cc.g * k, cc.b * k);
       this.mat.push(s.wear ?? 0, s.emit ?? 0, s.metal ?? 0);
       this.si.push(v.b0, v.b1, 0, 0);
       this.sw.push(1 - v.w1, v.w1, 0, 0);
@@ -95,7 +98,9 @@ export class MeshBuilder {
         const p = R.c.clone()
           .addScaledVector(side, Math.cos(a) * R.rx * jr)
           .addScaledVector(fwd, Math.sin(a) * R.rz * jr);
-        row.push(this.vtx(p, R.bone, R.shade ?? 1, R.bone2 ?? R.bone, R.w2 ?? 0));
+        const vt = this.vtx(p, R.bone, R.shade ?? 1, R.bone2 ?? R.bone, R.w2 ?? 0);
+        if (this.style.paint) { vt.col = new THREE.Color(this.style.color); this.style.paint(p, R.c, vt.col); }
+        row.push(vt);
       }
       grid.push(row);
     }

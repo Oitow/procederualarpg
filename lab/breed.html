@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kreaturen-Zucht</title>
+    <meta name="claude:search" content="Procedural creature breeding lab: pick a father and a mother (tiger, hare, dolphin, ibex or bred offspring) and roll a child whose body plan, colours and traits are inherited gene by gene with dominant and recessive traits like horns, mane or glowing eyes. A fuse slider morphs one creature smoothly into the other. Dark, low-poly 3D look with an orbit camera, animations and a gene table showing ancestry.">
+    <style>
+      :root { color-scheme: dark; --ink: #e8e3da; --dim: #a39d92; --panel: rgba(12, 14, 17, .86); --gold: #d8b26a; --line: #2c2f35; }
+      * { box-sizing: border-box; min-width: 0; }
+      html, body { margin: 0; height: 100%; background: #0b0e12; color: var(--ink); font: 15px/1.4 system-ui, sans-serif; overflow: hidden; }
+      #app { position: fixed; inset: 0; } #app canvas { display: block; touch-action: none; }
+      header { position: fixed; top: 0; left: 0; right: 0; padding: 10px 14px; pointer-events: none; text-align: center; }
+      header h1 { margin: 0; font-size: 22px; line-height: 1.1; color: var(--gold); font-weight: 650; }
+      header p { margin: 4px 0 0; color: var(--dim); font-size: 13px; }
+      #anc { display: flex; height: 6px; width: min(260px, 70vw); margin: 7px auto 0; border-radius: 3px; overflow: hidden; }
+      #anc i, .bar i { display: block; height: 100%; }
+      .tag { position: fixed; top: 92px; font-size: 13px; color: var(--dim); pointer-events: none; }
+      .tag b { display: block; color: var(--ink); font-size: 14px; }
+      #tagF { left: 14px; } #tagM { right: 14px; text-align: right; }
+      #ctl { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 8px; }
+      .r { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .r > * { flex: 1 1 0; }
+      select, button { height: 44px; font: inherit; font-size: 15px; color: var(--ink); background: #1b1e23; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; }
+      button { cursor: pointer; } button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+      button.on { border-color: var(--gold); color: var(--gold); }
+      #roll { background: #6b2a17; border-color: #8f3b22; font-weight: 650; flex: 1.4 1 0; }
+      label { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+      input[type=range] { flex: 1; accent-color: var(--gold); height: 44px; }
+      #fuseVal { width: 3.5em; text-align: right; color: var(--ink); }
+      #genes { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 100vw); overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 14px 14px 200px; transform: translateX(100%); transition: transform .2s; }
+      .show-genes #genes { transform: none; }
+      #genes h3 { margin: 14px 0 6px; font-size: 13px; color: var(--gold); font-weight: 600; }
+      .row { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 4.5em; gap: 8px; align-items: center; font-size: 13px; padding: 2px 0; }
+      .row em { font-style: normal; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+      .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: #222; }
+      .trait b { font-weight: 500; color: var(--dim); } .trait.on b { color: var(--gold); }
+      .trait { grid-template-columns: 7.5em 4em minmax(0, 1fr); }
+      .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--dim); margin-top: 14px; }
+      .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+      @media (prefers-reduced-motion: reduce) { #genes { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <header><h1 id="childName">…</h1><p id="lineage"></p><div id="anc"></div></header>
+    <div class="tag" id="tagF">Vater<b id="nameF"></b></div>
+    <div class="tag" id="tagM">Mutter<b id="nameM"></b></div>
+    <aside id="genes"></aside>
+    <div id="ctl">
+      <div class="r"><select id="selF" aria-label="Vater"></select><select id="selM" aria-label="Mutter"></select></div>
+      <div class="r"><button id="roll">Kind würfeln</button><button id="asF">Als Vater</button><button id="asM">Als Mutter</button></div>
+      <div class="r"><label>Verschmelzen <input id="fuse" type="range" min="0" max="100" value="50"><span id="fuseVal">aus</span></label></div>
+      <div class="r"><button data-anim="idle">Ruhe</button><button data-anim="move">Bewegung</button><button data-anim="call">Ruf</button><button id="genesBtn">Gene</button></div>
+    </div>
+    <script type="module" src="../src/grim/breed.ts"></script>
+  </body>
+</html>
