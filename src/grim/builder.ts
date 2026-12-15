@@ -27,7 +27,7 @@ export interface Style {
   emit?: number; // 0..1 self-illumination
   jitter?: number; // per-face colour variance
   /** optional per-vertex colour (patterns: belly, stripes). c = ring centre. */
-  paint?: (p: V3, c: V3, out: THREE.Color) => void;
+  paint?: (p: V3, c: V3, out: THREE.Color, t: V3) => void;
 }
 
 /** One cross-section of a tube: elliptical radii rx (side) / rz (front), bone assignment. */
@@ -99,7 +99,7 @@ export class MeshBuilder {
           .addScaledVector(side, Math.cos(a) * R.rx * jr)
           .addScaledVector(fwd, Math.sin(a) * R.rz * jr);
         const vt = this.vtx(p, R.bone, R.shade ?? 1, R.bone2 ?? R.bone, R.w2 ?? 0);
-        if (this.style.paint) { vt.col = new THREE.Color(this.style.color); this.style.paint(p, R.c, vt.col); }
+        if (this.style.paint) { vt.col = new THREE.Color(this.style.color); this.style.paint(p, R.c, vt.col, t); }
         row.push(vt);
       }
       grid.push(row);

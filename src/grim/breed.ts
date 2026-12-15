@@ -22,7 +22,8 @@ const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 6
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.52; controls.minDistance = 1; controls.maxDistance = 12;
 const mat = makeGrimMaterial(), groundMat = makeGrimMaterial();
-mat.uniforms.uRust.value = 0; groundMat.uniforms.uPixel.value = 9;
+mat.uniforms.uRust.value = 0;
+for (const m of [mat, groundMat]) { m.uniforms.uKeyCol.value.setRGB(0.72, 0.76, 0.86); m.uniforms.uAmb.value.setRGB(0.15, 0.16, 0.19); } groundMat.uniforms.uPixel.value = 9;
 mat.uniforms.uTorchPos.value.set(1.5, 1.6, 2.2); groundMat.uniforms.uTorchPos.value.set(1.5, 1.6, 2.2);
 {
   const gb = new MeshBuilder(rng(5), 1), N = 40, s = 0.75;
@@ -106,8 +107,12 @@ function renderUI() {
   $('nameF').textContent = father.name; $('nameM').textContent = mother.name;
   $('anc').innerHTML = bar(ancestry(g));
   const groups: Record<string, string[]> = {};
+  const ph = express(g);
+  const sw = (k: string, r: string, gg: string, bb: string) => `<div class="row"><span>${k}</span><b class="bar">${bar(shares(g, r))}</b><em><i class="sw" style="background:rgb(${[r, gg, bb].map((c) => Math.round(Math.min(1, ph[c] * 1.25) * 255)).join(',')})"></i></em></div>`;
+  groups['Farbe'] = [sw('Fell vorne', 'fr', 'fg', 'fb'), sw('Fell hinten', 'rr', 'rg', 'rb')];
   for (const k in CONT) {
-    const d = CONT[k], val = express(g)[k];
+    const d = CONT[k], val = ph[k];
+    if (d.hidden) continue;
     (groups[d.group] ??= []).push(`<div class="row"><span>${d.label}</span><b class="bar">${bar(shares(g, k))}</b><em>${val.toFixed(2)}</em></div>`);
   }
   const traits = Object.keys(DISC).map((k) => {
@@ -169,4 +174,4 @@ addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; cam
 if (innerWidth < innerHeight) { camera.fov = 52; camera.position.set(0.9, 2.2, 4.8); camera.updateProjectionMatrix(); }
 refresh();
 frame();
-(window as unknown as { breed: unknown }).breed = { get child() { return child; }, slots, setAnim: (a: string) => { anim = a; }, setFuse: (f: number) => { fuse = f; refresh(['c']); }, pick: (f: number, m: number) => { father = stable[f]; mother = stable[m]; child = breed(father, mother, 4242); refresh(); }, roll: () => $('roll').click() };
+(window as unknown as { breed: unknown }).breed = { get child() { return child; }, slots, setAnim: (a: string) => { anim = a; }, setFuse: (f: number) => { fuse = f; refresh(['c']); }, pick: (f: number, m: number) => { fuse = -1; father = stable[f]; mother = stable[m]; child = breed(father, mother, 4242); refresh(); }, roll: () => $('roll').click(), look: (k: 'f' | 'm' | 'c', d: number) => { const p = slots[k].pos; controls.target.set(p.x, 0.4, p.z); camera.position.set(p.x + d * 0.3, d * 0.45, p.z + d); } };

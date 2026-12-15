@@ -53,7 +53,7 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
   const tail = [tb];
   let ang = 0;
   for (let k = 1; k <= 3; k++) {
-    ang += ph.tailCurve * 0.55;
+    ang += ph.tailCurve * 0.55 - (k === 3 ? ph.tailHook * 1.5 : k === 2 ? ph.tailHook * 0.35 : 0);
     tail.push(tail[k - 1].clone().add(v3(0, -Math.sin(ang), -Math.cos(ang)).multiplyScalar(TL / 3)));
   }
   const tt = ph.tailThick * S;
@@ -61,14 +61,15 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
   const NL = Math.max(ph.neckLen * S, 0.01 * S);
   const nb = shC.clone().addScaledVector(n, chest * 0.55);
   const hs = ph.headSize * S;
+  const hw = ph.headWidth, mel = ph.melon;
   const ax = v3(0, Math.sin(nr) * 0.3 - 0.15, 1).normalize();
   const hb = nb.clone().addScaledVector(n, NL).addScaledVector(ax, hs * 0.3);
   const Hc = hb.clone().addScaledVector(ax, hs * 0.7);
-  const sb = Hc.clone().addScaledVector(ax, hs * 0.75);
+  const sb = Hc.clone().addScaledVector(ax, hs * (0.5 + 0.25 * mel));
   const st = sb.clone().addScaledVector(ax, Math.max(ph.snoutLen * S, 0.012 * S));
-  const snoutR = hs * 0.68, tipR = snoutR * (1 - ph.snoutTaper) * 0.8 + 0.008 * S;
+  const snoutR = hs * 0.68 * (0.65 + 0.35 * hw) * (1 - 0.45 * mel), tipR = snoutR * (1 - ph.snoutTaper) * 0.8 + 0.008 * S;
   const ng = ph.neckGirth * S;
-  const knots: Knot[] = [
+  const rawKnots: Knot[] = [
     { c: tail[3], rx: tt * 0.35 + 0.004 * S, ry: tt * 0.35 + 0.004 * S, bone: 'tail3' },
     { c: tail[2], rx: tt * 0.65, ry: tt * 0.7, bone: 'tail2' },
     { c: tail[1], rx: tt * 0.9, ry: tt * 0.95, bone: 'tail1' },
@@ -76,17 +77,24 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
     { c: hipC.clone().add(v3(0, 0, -hip * 0.45)), rx: hip * 0.85, ry: hip * 0.85 * depth, bone: 'hips' },
     { c: hipC, rx: hip, ry: hip * depth, bone: 'hips' },
     { c: along(0.5), rx: waist, ry: waist * depth, bone: 'spine' },
-    { c: along(0.8), rx: chest, ry: chest * depth * 1.05, bone: 'chest' },
+    { c: along(0.8).add(v3(0, ph.shoulder * chest * 0.22, 0)), rx: chest, ry: chest * depth * (1.05 + 0.12 * ph.shoulder), bone: 'chest' },
     { c: shC, rx: chest * 0.9, ry: chest * depth * 0.95, bone: 'chest' },
-    { c: nb, rx: Math.max(ng * 1.1, hs * 0.8), ry: Math.max(ng * 1.15, hs * 0.85), bone: 'neck' },
-    { c: nb.clone().addScaledVector(n, NL * 0.6), rx: Math.max(ng, hs * 0.75), ry: Math.max(ng, hs * 0.8), bone: 'neck' },
-    { c: hb, rx: hs * 0.95, ry: hs * 0.9, bone: 'head' },
-    { c: Hc, rx: hs * 1.02, ry: hs * 0.92, bone: 'head' },
+    { c: nb, rx: Math.min(Math.max(ng * 1.05, hs * 0.8), chest * 0.86), ry: Math.min(Math.max(ng * 1.1, hs * 0.85), chest * depth * 0.9), bone: 'neck' },
+    { c: nb.clone().addScaledVector(n, NL * 0.6), rx: Math.min(Math.max(ng, hs * 0.75), chest * 0.84), ry: Math.min(Math.max(ng, hs * 0.8), chest * depth * 0.88), bone: 'neck' },
+    { c: hb.clone().add(v3(0, hs * 0.12 * mel, 0)), rx: Math.max(hs * 0.95 * hw, ng * 0.85), ry: Math.max(hs * (0.9 + 0.3 * mel), ng * 0.9), bone: 'head' },
+    { c: Hc.clone().add(v3(0, hs * 0.18 * mel, 0)), rx: Math.max(hs * 1.02 * hw, ng * 0.62), ry: Math.max(hs * (0.92 + 0.35 * mel), ng * 0.7), bone: 'head' },
     { c: sb, rx: snoutR, ry: snoutR * 0.85, bone: 'head' },
     { c: sb.clone().lerp(st, 0.55), rx: (snoutR + tipR) / 2, ry: (snoutR + tipR) * 0.4, bone: 'head' },
     { c: st, rx: tipR, ry: tipR * 0.75, bone: 'head' },
   ];
 
+  // drop knots that nearly coincide (short necks/snouts) – they would crease the surface
+  const knots: Knot[] = [];
+  for (const k of rawKnots) {
+    const prev = knots[knots.length - 1];
+    if (prev && k !== rawKnots[rawKnots.length - 1] && prev.c.distanceTo(k.c) < 0.05 * S) { prev.rx = Math.max(prev.rx, k.rx); prev.ry = Math.max(prev.ry, k.ry); continue; }
+    knots.push({ ...k, c: k.c.clone() });
+  }
   // ---- skeleton ----
   const earBase = (s: number) => Hc.clone().add(v3(s * hs * 0.5, hs * 0.62, -hs * 0.25));
   const defs: BoneDef[] = [
@@ -119,25 +127,40 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
   const b = (nm: string) => rig.i(nm);
   const m = new MeshBuilder(r, detail);
 
-  // ---- colours: base, lighter belly, stripes ----
-  const base = new THREE.Color().setHSL(ph.hue, ph.sat, ph.light);
-  const bellyC = base.clone().lerp(new THREE.Color(0xd8ccb4), ph.belly * 0.75);
-  const stripeC = base.clone().multiplyScalar(0.12);
+  // ---- colours: front/rear coat blended along the body, lighter belly, stripes, face mask, tail tip ----
+  const front = new THREE.Color(ph.fr, ph.fg, ph.fb), rear = new THREE.Color(ph.rr, ph.rg, ph.rb);
+  const base = front.clone().lerp(rear, 0.5);
+  const cream = new THREE.Color(0.86, 0.82, 0.72), ink = new THREE.Color(0.045, 0.035, 0.03);
   const sPhase = r.range(0, 6.28), sf = ph.stripeFreq / S;
-  const paint = (p: V3, c: V3, out: THREE.Color) => {
+  const side0 = v3(1, 0, 0), up0 = new THREE.Vector3().crossVectors(ax, side0).normalize();
+  const coat = (p: V3, out: THREE.Color) => out.copy(rear).lerp(front, sstep(hipC.z + BL * 0.1, shC.z - BL * 0.05, p.z));
+  const paint = (p: V3, c: V3, out: THREE.Color, t: V3) => {
     const d = p.clone().sub(c), len = d.length() || 1;
-    const dy = d.y / len;
-    const bel = sstep(-0.05, -0.75, dy);
-    out.copy(base).lerp(bellyC, bel);
-    const sv = Math.sin((p.z + 0.25 * Math.sin(p.y * 11 / S + p.x * 4 / S)) * sf + sPhase + Math.sin(p.z * 3.1 / S) * 1.5);
-    const stripe = sstep(0.45, 0.8, sv) * ph.stripes * (1 - bel * 0.8);
-    out.lerp(stripeC, stripe);
+    const bel = sstep(-0.05, -0.75, d.y / len);
+    coat(p, out);
+    const bc = out.clone().lerp(cream, 0.8);
+    out.lerp(bc, bel * ph.belly);
+    // stripes run across each limb/tube: coordinate along the local tangent, wobbled
+    const u = p.dot(t) * sf + 0.9 * Math.sin(p.y * 9 / S + p.x * 7 / S) + 0.5 * Math.sin(p.z * 23 / S) + sPhase;
+    const stripe = sstep(0.5, 0.78, Math.sin(u)) * ph.stripes * (1 - bel * 0.85);
+    out.lerp(ink, stripe * 0.92);
+    // face: pale muzzle, cheeks and brow spots
+    const q = p.clone().sub(Hc);
+    if (q.length() < hs * 2.4 + ph.snoutLen * S) {
+      const fw = q.dot(ax), upq = q.dot(up0), sx = Math.abs(q.x);
+      const muzzle = sstep(hs * 0.15, hs * 0.45, fw) * sstep(hs * 0.15, -hs * 0.1, upq);
+      const cheek = sstep(hs * 0.5, hs * 0.85, sx) * sstep(hs * 0.05, -hs * 0.2, upq) * sstep(-hs * 0.7, -hs * 0.3, fw);
+      const brow = sstep(hs * 0.22, hs * 0.36, upq) * sstep(0.15, 0.3, sx / hs) * sstep(0.7, 0.5, sx / hs) * sstep(0, hs * 0.2, fw);
+      out.lerp(cream, Math.min(1, muzzle + cheek + brow) * ph.faceMask);
+    }
+    const tipD = p.distanceTo(tail[3]);
+    out.lerp(ink, sstep(TL * 0.3, TL * 0.12, tipD) * ph.tailTip);
   };
   const fur = ph.fur, furJ = 0.05 + fur * 0.12, skin = { wear: 0, metal: 0.25 * (1 - fur), jitter: furJ, paint };
   m.set({ color: base, ...skin });
 
   // ---- body tube: Catmull-Rom through knots, skin weights blend between knot bones ----
-  const sub = detail >= 1 ? 3 : 2;
+  const step = 0.032 * S * (detail >= 1 ? 1 : 1.7); // fine rings along the body → crisp stripes
   const rings: Ring[] = [];
   const cr = (p0: V3, p1: V3, p2: V3, p3: V3, t: number) => {
     const t2 = t * t, t3 = t2 * t;
@@ -147,6 +170,7 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
   };
   for (let i = 0; i < knots.length - 1; i++) {
     const k0 = knots[Math.max(0, i - 1)], k1 = knots[i], k2 = knots[i + 1], k3 = knots[Math.min(knots.length - 1, i + 2)];
+    const sub = Math.max(2, Math.ceil(k1.c.distanceTo(k2.c) / step));
     for (let s = 0; s < sub; s++) {
       const t = s / sub, u = t * t * (3 - 2 * t);
       rings.push({
@@ -159,6 +183,14 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
   rings.push({ c: last.c, rx: last.rx, rz: last.ry, bone: b(last.bone) });
   m.tube(rings, 12, { capStart: true, capEnd: true, ref: v3(0, 1, 0) });
 
+  // ---- skull volumes: round cranium, cheeks and chin make the head read as a head, not a tube end ----
+  if (mel < 0.6) {
+    const k = 1 - mel / 0.6;
+    const crW = hs * 1.08 * hw * (0.85 + 0.15 * k), crH = hs * (0.95 + 0.3 * mel);
+    m.blob(Hc.clone().addScaledVector(up0, hs * (0.12 + 0.15 * mel)).addScaledVector(ax, -hs * 0.1), ax, hs * 1.7 * k, crW * (0.8 + 0.2 * k), crH * (0.8 + 0.2 * k), b('head'), 12, 6, { ref: v3(0, 1, 0) });
+    m.blob(Hc.clone().addScaledVector(up0, -hs * 0.45).addScaledVector(ax, hs * 0.25), ax, hs * (1.1 + ph.snoutLen * 2), snoutR * 0.75, hs * 0.3, b('head'), 8, 4, { ref: v3(0, 1, 0) });
+    if (ph.headWidth > 1.05) for (const s of [1, -1]) m.blob(Hc.clone().addScaledVector(side0, s * hs * 0.55).addScaledVector(up0, -hs * 0.2), v3(s * 0.3, -0.2, 1), hs * 1.1, hs * 0.45 * (ph.headWidth - 0.8), hs * 0.45, b('head'), 8, 4);
+  }
   // ---- legs: paw ↔ flipper ----
   for (const L of LEGS) {
     const len = L.front ? LF : LH;
@@ -178,6 +210,7 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
     if (pawR > 0.008 * S) {
       m.set({ color: ph.paw < 0.05 ? 0x1c1a18 : base, ...skin, paint: ph.paw < 0.05 ? undefined : paint });
       m.blob(J[3].clone().add(v3(0, pawR * 0.1, pawR * 0.5)), v3(0, 0, 1), pawR * 2.6, pawR * 0.95, pawR * 0.6, b(L.n + '2'), 7, 4, { ref: v3(0, 1, 0) });
+      if (ph.paw > 0.07) for (let k = 0; k < 4; k++) m.blob(J[3].clone().add(v3((k - 1.5) * pawR * 0.5, -pawR * 0.05, pawR * 1.55)), v3(0, 0, 1), pawR * 0.8, pawR * 0.28, pawR * 0.3, b(L.n + '2'), 5, 3);
       m.set({ color: base, ...skin });
     }
   }
@@ -190,11 +223,15 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
       const EL = ph.earLen * S, EW = Math.max(ph.earWidth * S, 0.01 * S);
       const er: Ring[] = [], ir: Ring[] = [];
       for (let i = 0; i <= 4; i++) {
-        const t = i / 4, w = EW * Math.pow(Math.sin(Math.PI * (0.18 + 0.8 * t)), 0.7) + 0.002 * S;
+        const t = i / 4;
+        const pointed = Math.pow(Math.sin(Math.PI * (0.18 + 0.8 * t)), 0.7), round = Math.sqrt(Math.max(0, 1 - Math.pow(t, 3))) * (0.75 + 0.25 * (1 - t));
+        const w = EW * (pointed * (1 - ph.earRound) + round * ph.earRound) + 0.002 * S;
         const c = base0.clone().addScaledVector(dir, EL * t).add(v3(0, 0, -Math.sin(t * 3) * 0.02 * S));
         er.push({ c, rx: w, rz: w * 0.28, bone: eb });
         ir.push({ c: c.clone().add(v3(0, 0, w * 0.22)), rx: w * 0.7, rz: w * 0.1, bone: eb });
       }
+      const eb0 = base0.clone();
+      m.set({ ...skin, color: base, paint: (p, c, out, t) => { paint(p, c, out, t); out.lerp(ink, sstep(0.35, 0.95, p.distanceTo(eb0) / EL) * ph.earTip); } });
       m.tube(er, 7, { capStart: true, capEnd: true, ref: v3(0, 0, 1) });
       m.set({ color: new THREE.Color(0x4a2a2a).lerp(base, 0.3), jitter: 0.05 });
       m.tube(ir, 6, { capEnd: true, ref: v3(0, 0, 1) });
@@ -202,19 +239,29 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
     }
   }
   // ---- eyes, nose, fangs ----
-  const side = v3(1, 0, 0), upv = new THREE.Vector3().crossVectors(ax, side).normalize();
-  const eyeR = hs * 0.15;
+  const side = side0, upv = up0;
+  const eyeR = hs * 0.13 * ph.eyeSize;
   const glow = ph.glow;
-  const eyePos = (s: number) => Hc.clone().addScaledVector(ax, hs * 0.38).addScaledVector(side, s * hs * 0.74).addScaledVector(upv, hs * 0.22);
+  const eyePos = (s: number) => Hc.clone().addScaledVector(ax, hs * 0.38).addScaledVector(side, s * hs * 0.74 * (0.75 + 0.25 * hw)).addScaledVector(upv, hs * (0.22 + 0.1 * mel));
   for (const s of [1, -1]) {
-    m.set({ color: glow > 0.5 ? 0xffa030 : 0x0b0a08, emit: glow > 0.5 ? 1 : 0, metal: glow > 0.5 ? 0 : 1, jitter: 0.02 });
+    const iris = new THREE.Color(0x0b0a08).lerp(new THREE.Color(0xd49a22), ph.eyeAmber);
+    m.set({ color: glow > 0.5 ? new THREE.Color(0xffa030) : iris, emit: glow > 0.5 ? 1 : ph.eyeAmber * 0.25, metal: glow > 0.5 ? 0 : 1, jitter: 0.02 });
     m.blob(eyePos(s), ax, eyeR * 1.6, eyeR, eyeR * 0.9, b('head'), 6, 4);
+    if (ph.eyeAmber > 0.3 && glow < 0.5) { m.set({ color: 0x050403, metal: 1, jitter: 0 }); m.blob(eyePos(s).addScaledVector(side, s * eyeR * 0.55).addScaledVector(ax, eyeR * 0.3), ax, eyeR * 1.0, eyeR * 0.45, eyeR * 0.25, b('head'), 4, 3); }
   }
   m.set({ color: 0x14100e, metal: 0.6, jitter: 0.04 });
   m.blob(st.clone().addScaledVector(upv, tipR * 0.35), side, tipR * 1.6, tipR * 0.5, tipR * 0.45, b('head'), 5, 3);
   if (ph.fangs > 0.15) {
     m.set({ color: 0xcfc4a8, jitter: 0.05 });
     for (const s of [1, -1]) m.spike(sb.clone().addScaledVector(side, s * snoutR * 0.45).addScaledVector(upv, -snoutR * 0.55).addScaledVector(ax, hs * 0.1), v3(0, -1, 0.15), ph.fangs * hs * 0.55, hs * 0.07, b('head'), { segs: 4 });
+  }
+  // ---- cheek ruff (big cats) ----
+  if (ph.ruff > 0.05) {
+    m.set({ color: cream.clone().lerp(base, 0.25), jitter: 0.15 });
+    for (const s of [1, -1]) for (let k = 0; k < 4; k++) {
+      const p0 = Hc.clone().addScaledVector(side, s * hs * 0.8 * hw).addScaledVector(upv, -hs * (0.05 + k * 0.14)).addScaledVector(ax, -hs * 0.15 * k);
+      m.spike(p0, v3(s * 0.9, -0.25 - 0.2 * k, -0.6), ph.ruff * hs * (0.75 - k * 0.1), hs * 0.12, b('head'), { segs: 4, curl: v3(0, -0.4, -0.3) });
+    }
   }
   // ---- horns (grow with the trait value, curl from the hornCurl gene) ----
   if (ph.horns > 0.02) {
@@ -266,7 +313,7 @@ export function buildCreature(ph: Pheno, mat: THREE.Material, seed: number, name
     ], 6, { capStart: true, capEnd: true, ref: v3(0, 1, 0) });
   }
   if (ph.puff > 0.01) {
-    m.set({ color: bellyC.clone().lerp(new THREE.Color(0xe8e0d0), 0.5), jitter: 0.2 });
+    m.set({ color: cream.clone().lerp(new THREE.Color(0xe8e0d0), 0.5), jitter: 0.2 });
     m.blob(tail[3], v3(0, 1, -0.3), ph.puff * S * 2, ph.puff * S, ph.puff * S, b('tail3'), 8, 5, { jitter: 0.25 });
   }
 
